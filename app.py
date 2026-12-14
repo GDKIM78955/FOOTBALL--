@@ -407,6 +407,125 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
     components.html(wrapper_html, height=height, scrolling=True)
 
 
+def render_cafe_bulk_zip_component(team_html_pairs, component_id, height=85):
+    """여러 팀의 다크 카드를 숨겨진 영역에서 렌더링 후 하나의 ZIP 파일로 일괄 다운로드"""
+    cards_html = ""
+    team_names_js = []
+    for idx, (t_name, html_str) in enumerate(team_html_pairs):
+        team_names_js.append(t_name)
+        cards_html += f'<div id="zip-card-{idx}" style="width: 650px; background: #0b1120; margin-bottom: 20px;">{html_str}</div>'
+
+    safe_names_json = json.dumps(team_names_js, ensure_ascii=False)
+    wrapper_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+        <style>
+            body {{ margin: 0; padding: 6px 0; font-family: 'Malgun Gothic', sans-serif; background: transparent; }}
+            .zip-btn {{
+                width: 100%; background: linear-gradient(90deg, #0f766e, #10b981); color: #ffffff;
+                font-size: 15px; font-weight: bold; padding: 14px; border: none; border-radius: 10px;
+                cursor: pointer; box-shadow: 0 4px 10px rgba(16,185,129,0.25);
+            }}
+            .zip-btn:hover {{ background: linear-gradient(90deg, #115e59, #059669); }}
+            .zip-btn:disabled {{ background: #475569; cursor: wait; }}
+            #hidden-stage {{ position: fixed; left: -9999px; top: 0; width: 650px; }}
+        </style>
+    </head>
+    <body>
+        <button class="zip-btn" id="bulkZipBtn" onclick="downloadAllZip()">
+            📦 작업 바구니 전체 ({len(team_html_pairs)}개 팀) 다크 카드 PNG 한 번에 ZIP 다운로드
+        </button>
+        <div id="hidden-stage">{cards_html}</div>
+        <script>
+            function removeWhiteBgInStage() {{
+                const imgs = document.querySelectorAll('#hidden-stage img.auto-transparent-logo');
+                imgs.forEach(img => {{
+                    const process = () => {{
+                        if (img.dataset.processed === "true") return;
+                        const w = img.naturalWidth || img.width;
+                        const h = img.naturalHeight || img.height;
+                        if (!w || !h) return;
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w; canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, w, h);
+                        const imgData = ctx.getImageData(0, 0, w, h);
+                        const data = imgData.data;
+                        const visited = new Uint8Array(w * h);
+                        const queue = [];
+                        const isWhiteBg = (idx) => {{
+                            const p = idx * 4;
+                            return data[p+3] > 0 && data[p] >= 232 && data[p+1] >= 232 && data[p+2] >= 232;
+                        }};
+                        for (let x = 0; x < w; x++) {{
+                            if (isWhiteBg(x)) {{ visited[x] = 1; queue.push(x); }}
+                            let b = (h - 1) * w + x;
+                            if (isWhiteBg(b)) {{ visited[b] = 1; queue.push(b); }}
+                        }}
+                        for (let y = 0; y < h; y++) {{
+                            let l = y * w, r = y * w + (w - 1);
+                            if (!visited[l] && isWhiteBg(l)) {{ visited[l] = 1; queue.push(l); }}
+                            if (!visited[r] && isWhiteBg(r)) {{ visited[r] = 1; queue.push(r); }}
+                        }}
+                        let head = 0;
+                        while (head < queue.length) {{
+                            const curr = queue[head++];
+                            data[curr * 4 + 3] = 0;
+                            const cx = curr % w, cy = (curr / w) | 0;
+                            if (cx > 0 && !visited[curr-1] && isWhiteBg(curr-1)) {{ visited[curr-1] = 1; queue.push(curr-1); }}
+                            if (cx < w-1 && !visited[curr+1] && isWhiteBg(curr+1)) {{ visited[curr+1] = 1; queue.push(curr+1); }}
+                            if (cy > 0 && !visited[curr-w] && isWhiteBg(curr-w)) {{ visited[curr-w] = 1; queue.push(curr-w); }}
+                            if (cy < h-1 && !visited[curr+w] && isWhiteBg(curr+w)) {{ visited[curr+w] = 1; queue.push(curr+w); }}
+                        }}
+                        ctx.putImageData(imgData, 0, 0);
+                        img.dataset.processed = "true";
+                        img.src = canvas.toDataURL('image/png');
+                    }};
+                    if (img.complete) process(); else img.onload = process;
+                }});
+            }}
+            window.addEventListener('DOMContentLoaded', removeWhiteBgInStage);
+            setTimeout(removeWhiteBgInStage, 200);
+
+            async function downloadAllZip() {{
+                const btn = document.getElementById('bulkZipBtn');
+                const origText = btn.innerText;
+                const names = {safe_names_json};
+                btn.disabled = true;
+                try {{
+                    const zip = new JSZip();
+                    for (let i = 0; i < names.length; i++) {{
+                        btn.innerText = `⏳ 이미지 생성 중... (${{i + 1}} / ${{names.length}}) - ${{names[i]}}`;
+                        const el = document.getElementById(`zip-card-${{i}}`);
+                        const canvas = await html2canvas(el, {{ scale: 2, useCORS: true, backgroundColor: '#0b1120' }});
+                        const dataUrl = canvas.toDataURL('image/png').split(',')[1];
+                        zip.file(`${{i + 1}}_${{names[i]}}_결장자리포트.png`, dataUrl, {{ base64: true }});
+                    }}
+                    btn.innerText = '📦 ZIP 파일 압축 중...';
+                    const blob = await zip.generateAsync({{ type: 'blob' }});
+                    const link = document.createElement('a');
+                    link.download = '결장자리포트_일괄다운로드.zip';
+                    link.href = URL.createObjectURL(blob);
+                    link.click();
+                    btn.innerText = '✅ ZIP 다운로드 완료! (다시 받으려면 클릭)';
+                }} catch (e) {{
+                    alert('ZIP 생성 중 오류: ' + e);
+                    btn.innerText = origText;
+                }} finally {{
+                    btn.disabled = false;
+                }}
+            }}
+        </script>
+    </body>
+    </html>
+    """
+    components.html(wrapper_html, height=height, scrolling=False)
+
+
 # =========================================================
 # ⚙️ 페이지 설정 및 데이터 로딩
 # =========================================================
@@ -520,6 +639,8 @@ def get_team_injury_data(df, t_col, l_col, team_name, comp_name):
 # =========================================================
 # 🚨 1. 퇴장 발생 경기 자동 추적 레이더
 # =========================================================
+lg_col_name = "리그명" if not df_stats_red.empty and "리그명" in df_stats_red.columns else (df_stats_red.columns[1] if not df_stats_red.empty and len(df_stats_red.columns) > 1 else "리그명")
+
 with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 레이더] (놓친 징계 선수 찾기)", expanded=False):
     st.caption("10번 '경기내용' 시트에 기록된 경기 중 퇴장(레드카드)이 발생한 매치업을 기간 및 리그별로 자동 추출합니다.")
 
@@ -531,8 +652,6 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
                 break
         if date_col_name is None and len(df_stats_red.columns) > 2:
             date_col_name = df_stats_red.columns[2]
-
-    lg_col_name = "리그명" if "리그명" in df_stats_red.columns else (df_stats_red.columns[1] if len(df_stats_red.columns) > 1 else "리그명")
 
     all_stat_leagues = ["전체 리그"]
     if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
@@ -603,7 +722,6 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
         st.info("💡 '경기내용' 시트에 퇴장 기록 데이터가 없습니다.")
 
 st.markdown("---")
-
 # 시트 내 팀명 및 리그명 컬럼 자동 인식
 team_col_name = "팀명" if not df_injuries.empty and "팀명" in df_injuries.columns else (df_injuries.columns[2] if not df_injuries.empty and len(df_injuries.columns) > 2 else None)
 league_col_name = "리그명" if not df_injuries.empty and "리그명" in df_injuries.columns else (df_injuries.columns[1] if not df_injuries.empty and len(df_injuries.columns) > 1 else None)
@@ -641,7 +759,7 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
 
 
 # =========================================================
-# 🎯 [핵심 개편] 1단계: 리그 먼저 선택 → 해당 리그 팀 자동 필터링
+# 🎯 1단계: 리그 먼저 선택 → 해당 리그 팀 자동 필터링
 # =========================================================
 base_competitions = [
     "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
@@ -726,7 +844,7 @@ else:
 
 
 # =========================================================
-# 🧺 [핵심 개편] 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
+# 🧺 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
 # =========================================================
 st.markdown("#### 🧺 오늘 작성할 경기 / 팀 작업 바구니")
 work_mode = st.radio(
@@ -736,7 +854,6 @@ work_mode = st.radio(
     label_visibility="collapsed"
 )
 
-# 세션 상태 초기화 (리그 바뀌면 매치업 목록은 유지하되 필요시 비우기 버튼 제공)
 if "matchup_queue" not in st.session_state:
     st.session_state.matchup_queue = []
 
@@ -775,9 +892,8 @@ if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
         st.session_state.matchup_queue = []
         st.rerun()
 
-    # 현재 담긴 매치업 표시 및 개별 삭제
     if st.session_state.matchup_queue:
-        st.caption(f"📌 현재 작업 바구니에 담긴 매치업: **총 {len(st.session_state.matchup_queue)}경기** (아래에서 바로 수정 & 한 번에 복사 가능)")
+        st.caption(f"📌 현재 작업 바구니에 담긴 매치업: **총 {len(st.session_state.matchup_queue)}경기** (아래에서 매치업별로 펼쳐서 복사 가능)")
         q_cols = st.columns(min(4, max(1, len(st.session_state.matchup_queue))))
         for idx_m, (mh, ma) in enumerate(st.session_state.matchup_queue):
             with q_cols[idx_m % len(q_cols)]:
@@ -786,7 +902,6 @@ if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
                     st.rerun()
         matchup_list = list(st.session_state.matchup_queue)
     else:
-        # 바구니가 비어 있으면 현재 드롭다운에 선택된 1경기를 즉시 미리보기로 사용
         matchup_list = [(pick_home, pick_away)] if pick_home != pick_away else [(pick_home,)]
         st.info("💡 위에서 **[➕ 매치업 추가]**를 눌러 여러 경기를 쌓아둘 수 있습니다. (추가 전에는 현재 선택된 1경기가 바로 표시됩니다.)")
 
@@ -796,7 +911,6 @@ if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
                 active_teams.append(t)
 
 else:
-    # 여러 팀 다중 선택 모드
     default_multi = team_options[:2] if len(team_options) >= 2 else team_options
     selected_multi_teams = st.multiselect(
         f"오늘 작업할 [{selected_comp}] 팀들을 한 번에 모두 선택하세요 (선택 순서대로 리포트 생성)",
@@ -807,7 +921,7 @@ else:
     )
     active_teams = selected_multi_teams if selected_multi_teams else [team_options[0]]
 
-# 선수 추가/수정/삭제(CRUD) 대상 팀 선택 (바구니에 담긴 팀이 맨 위에 노출)
+# 선수 추가/수정/삭제(CRUD) 대상 팀 선택
 edit_team_candidates = active_teams + [t for t in team_options if t not in active_teams]
 selected_team = st.selectbox(
     "✏️ 아래 [선수 추가 / 복제 / 수정 / 복귀] 작업을 진행할 대상 팀",
@@ -818,7 +932,7 @@ selected_team = st.selectbox(
 )
 
 ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
-    # 선택된 CRUD 대상 팀의 등록 대회 목록 (타 대회 명단 복제용)
+
 team_competitions = []
 if not df_injuries.empty and team_col_name and league_col_name:
     team_rows_crud = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
@@ -833,7 +947,6 @@ if not df_injuries.empty and team_col_name and league_col_name:
 # =========================================================
 col_btn1, col_btn2, col_btn3 = st.columns([1.8, 1.2, 1.0])
 
-# [왼쪽 넓은 칸] 새로운 결장 선수 추가
 with col_btn1:
     with st.expander(f"➕ [{selected_team}] 결장 선수 추가 (넓은 입력창)", expanded=False):
         f_s1, f_s2, f_s3 = st.columns([0.8, 1.2, 1.2])
@@ -899,7 +1012,6 @@ with col_btn1:
             else:
                 st.warning("선수 이름을 입력해 주세요.")
 
-# [가운데 칸] 위: 타 대회용 명단 복제 / 아래: 선수 정보 및 스탯 수정
 with col_btn2:
     with st.expander(f"⚡ [{selected_team}] 타 대회용 명단 복제", expanded=False):
         st.caption("다친 선수는 동일한데 챔스/유로파/컵대회 스탯만 다르게 써야 할 때, 기존 대회 명단을 새 대회용으로 1초 만에 복사합니다.")
@@ -1067,7 +1179,6 @@ with col_btn2:
         else:
             st.info("시트에 등록된 선수 데이터가 없습니다.")
 
-# [오른쪽 칸] 복귀 선수 제외
 with col_btn3:
     with st.expander(f"🗑️ [{selected_team}] 복귀 선수 제외", expanded=False):
         if not df_injuries.empty and team_col_name:
@@ -1122,21 +1233,20 @@ with col_btn3:
             st.info("시트에 등록된 데이터가 없습니다.")
 
 st.markdown("---")
-
 # =========================================================
-# 📊 작업 바구니 일괄 출력 (탭 1: 네이버 블로그 / 탭 2: 카페·SNS)
+# 📊 작업 바구니 일괄 출력 (매치업 접기/펼치기 + 카페 합본/ZIP 지원)
 # =========================================================
 st.subheader(f"📋 [{selected_comp}] 리포트 출력 대기열 — 총 {len(active_teams)}개 팀 ({', '.join(active_teams)})")
 
 tab_blog, tab_cafe = st.tabs([
-    "📝 네이버 블로그용 (매치업 / 일괄 원클릭 복사 ⭐)",
-    "🎨 카페/SNS용 (로고 포함 고화질 다크 이미지 일괄 출력)"
+    "📝 네이버 블로그용 (매치업 접기 / 일괄 복사 ⭐)",
+    "🎨 카페/SNS용 (매치업 합본 복사 / 전체 ZIP 다운로드 ⭐)"
 ])
 
 # --- 탭 1: 네이버 블로그용 ---
 with tab_blog:
     if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
-        st.caption("각 매치업의 홈팀 + 원정팀 표가 한 번에 묶여서 복사됩니다. 여러 경기를 담았다면 맨 아래에서 전체 경기를 한 번에 복사할 수도 있습니다.")
+        st.caption("각 매치업은 기본으로 접혀 있습니다. 필요한 경기만 펼쳐서 복사하거나, 맨 아래에서 전체 경기를 한 번에 복사하세요.")
         all_matchup_htmls = []
 
         for m_idx, pair in enumerate(matchup_list):
@@ -1149,16 +1259,16 @@ with tab_blog:
 
             combined_pair_html = combine_naver_infographics(pair_htmls)
             all_matchup_htmls.append(combined_pair_html)
-
             match_title = " vs ".join(pair)
-            st.markdown(f"##### ⚽ 매치업 {m_idx + 1}: [{match_title}] ({selected_comp})")
-            est_height = min(980, max(480, 320 * len(pair) + pair_total_rows * 45))
-            render_clipboard_component(
-                combined_pair_html,
-                f"t5_clip_match_{m_idx}",
-                height=est_height,
-                button_label=f"📋 [{match_title}] 홈+원정 표 한 번에 복사 (클릭 후 Ctrl+V)"
-            )
+
+            with st.expander(f"⚽ 매치업 {m_idx + 1}: [{match_title}] — 결장/의심 총 {pair_total_rows}명", expanded=False):
+                est_height = min(980, max(480, 320 * len(pair) + pair_total_rows * 45))
+                render_clipboard_component(
+                    combined_pair_html,
+                    f"t5_clip_match_{m_idx}",
+                    height=est_height,
+                    button_label=f"📋 [{match_title}] 홈+원정 표 한 번에 복사 (클릭 후 Ctrl+V)"
+                )
 
         if len(all_matchup_htmls) > 1:
             st.markdown("---")
@@ -1172,7 +1282,7 @@ with tab_blog:
                 )
 
     else:
-        st.caption("선택한 여러 팀의 텍스트 표를 한 번에 통째로 복사하거나, 아래에서 팀별로 개별 복사할 수 있습니다.")
+        st.caption("선택한 여러 팀의 텍스트 표를 한 번에 통째로 복사하거나, 아래에서 팀별로 펼쳐서 개별 복사할 수 있습니다.")
         multi_htmls = []
         total_rows_multi = 0
         team_html_map = {}
@@ -1194,10 +1304,10 @@ with tab_blog:
         )
 
         if len(active_teams) > 1:
-            with st.expander("📌 팀별 개별 복사 펼치기", expanded=False):
-                for idx_t, t_name in enumerate(active_teams):
-                    t_html, r_cnt = team_html_map[t_name]
-                    st.markdown(f"**[{t_name}]** ({r_cnt}명)")
+            st.markdown("---")
+            for idx_t, t_name in enumerate(active_teams):
+                t_html, r_cnt = team_html_map[t_name]
+                with st.expander(f"📌 [{t_name}] 단독 복사 ({r_cnt}명)", expanded=False):
                     render_clipboard_component(
                         t_html,
                         f"t5_clip_single_{idx_t}",
@@ -1207,19 +1317,77 @@ with tab_blog:
 
 # --- 탭 2: 카페/SNS용 ---
 with tab_cafe:
-    st.caption("작업 바구니에 담긴 팀들의 다크 스카우팅 카드가 순서대로 표시됩니다. 각 카드의 파란색 복사 버튼이나 PNG 저장 버튼을 바로 눌러 사용하세요!")
-    for idx_c, t_name in enumerate(active_teams):
+    st.caption("전체 팀 PNG를 ZIP 파일로 한 번에 받거나, 아래에서 매치업/팀별로 펼쳐서 원클릭 복사할 수 있습니다.")
+
+    cafe_html_cache = {}
+    cafe_row_cache = {}
+    cafe_logo_badge_cache = {}
+    all_cafe_pairs = []
+
+    for t_name in active_teams:
         sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
         matched_logo_id = find_team_logo_id(t_name, logo_map)
         team_logo_base64 = get_logo_base64_src(matched_logo_id) if matched_logo_id else ""
 
-        logo_badge = "🛡️ 로고 연동됨" if team_logo_base64 else "⚠️ 로고 미등록"
-        st.markdown(f"##### 🎨 [{t_name}] 다크 스카우팅 카드 ({len(sub_df)}명 · {logo_badge})")
-        cafe_dark_html = generate_cafe_dark_infographic(
+        t_cafe_html = generate_cafe_dark_infographic(
             t_name, inj_league_title, conf_p, doubt_p, logo_src=team_logo_base64
         )
-        dynamic_height = max(580, 380 + len(sub_df) * 75)
-        render_cafe_image_component(cafe_dark_html, f"t5_clip_cafe_{idx_c}", height=dynamic_height, team_name=t_name)
+        cafe_html_cache[t_name] = t_cafe_html
+        cafe_row_cache[t_name] = len(sub_df)
+        cafe_logo_badge_cache[t_name] = "🛡️ 로고 연동" if team_logo_base64 else "⚠️ 로고 미등록"
+        all_cafe_pairs.append((t_name, t_cafe_html))
+
+    # 1) 전체 팀 PNG ZIP 일괄 다운로드 버튼
+    if len(all_cafe_pairs) > 0:
+        render_cafe_bulk_zip_component(all_cafe_pairs, "t5_cafe_bulk_zip", height=85)
+
+    st.markdown("---")
+
+    # 2) 매치업별 / 팀별 접기·펼치기 출력
+    if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
+        for m_idx, pair in enumerate(matchup_list):
+            match_title = " vs ".join(pair)
+            pair_rows = sum(cafe_row_cache.get(t, 0) for t in pair)
+
+            with st.expander(f"🎨 매치업 {m_idx + 1}: [{match_title}] 다크 카드 — 총 {pair_rows}명 결장", expanded=False):
+                split_view = st.checkbox("팀별 개별 카드로 따로 보기", value=False, key=f"cafe_split_{m_idx}")
+
+                if not split_view and len(pair) == 2:
+                    combined_dark_html = f"""
+                    <div style="display: flex; flex-direction: column; gap: 18px; background: #0b1120; padding: 6px;">
+                        {cafe_html_cache[pair[0]]}
+                        {cafe_html_cache[pair[1]]}
+                    </div>
+                    """
+                    est_h = min(1350, max(820, 720 + pair_rows * 75))
+                    render_cafe_image_component(
+                        combined_dark_html,
+                        f"t5_clip_cafe_match_{m_idx}",
+                        height=est_h,
+                        team_name=f"{pair[0]}_vs_{pair[1]}"
+                    )
+                else:
+                    for sub_i, t_name in enumerate(pair):
+                        st.markdown(f"**[{t_name}]** ({cafe_row_cache[t_name]}명 · {cafe_logo_badge_cache[t_name]})")
+                        dyn_h = max(580, 380 + cafe_row_cache[t_name] * 75)
+                        render_cafe_image_component(
+                            cafe_html_cache[t_name],
+                            f"t5_clip_cafe_ind_{m_idx}_{sub_i}",
+                            height=dyn_h,
+                            team_name=t_name
+                        )
+    else:
+        for idx_c, t_name in enumerate(active_teams):
+            r_cnt = cafe_row_cache[t_name]
+            badge = cafe_logo_badge_cache[t_name]
+            with st.expander(f"🎨 [{t_name}] 다크 스카우팅 카드 ({r_cnt}명 · {badge})", expanded=False):
+                dyn_h = max(580, 380 + r_cnt * 75)
+                render_cafe_image_component(
+                    cafe_html_cache[t_name],
+                    f"t5_clip_cafe_multi_{idx_c}",
+                    height=dyn_h,
+                    team_name=t_name
+                )
 
 # =========================================================
 # 🔍 하단: 작업 바구니 팀들의 시트 원본 데이터 모아보기
