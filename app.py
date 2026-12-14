@@ -12,7 +12,8 @@ from database import (
 )
 from infographics import (
     generate_naver_injury_infographic,
-    render_clipboard_component
+    render_clipboard_component,
+    combine_naver_infographics
 )
 
 # =========================================================
@@ -39,10 +40,11 @@ def get_role_badge_html_dark(role):
         f"font-weight: bold; display: inline-block; margin-top: 3px; border: 1px solid {border_color};'>{role_str}</span>"
     )
 
+
 def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doubt_list, logo_src=""):
     all_players = confirmed_list + doubt_list
     total_out = len(all_players)
-    
+
     key_out = 0
     total_goals = 0
     total_assists = 0
@@ -59,7 +61,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
         except Exception:
             pass
 
-    # 다크 슬롯 배경(#0f172a) 적용 + class="auto-transparent-logo"로 외곽 흰색만 자동 제거
     if logo_src:
         logo_box_html = f"""
         <div style="width: 68px; height: 68px; background: #0f172a; border: 2px solid #38bdf8; border-radius: 16px; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 15px rgba(56, 189, 248, 0.25); padding: 6px; box-sizing: border-box; flex-shrink: 0;">
@@ -87,7 +88,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
 
     html = f"""
     <div style="width: 100%; max-width: 650px; margin: 0 auto; background-color: #0b1120; background-image: radial-gradient(rgba(56, 189, 248, 0.08) 1px, transparent 1px); background-size: 18px 18px; border: 1px solid #1e293b; border-radius: 18px; padding: 22px; box-sizing: border-box; font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; color: #f8fafc; box-shadow: 0 12px 30px rgba(0,0,0,0.5);">
-        
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
             <div style="display: flex; gap: 8px; align-items: center;">
                 <span style="background: linear-gradient(90deg, #dc2626, #ef4444); color: #ffffff; font-size: 11px; font-weight: 800; padding: 4px 12px; border-radius: 999px; letter-spacing: 0.5px;">SQUAD INJURY REPORT</span>
@@ -240,6 +240,7 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
     html += "</div>"
     return html
 
+
 def render_cafe_image_component(html_content, component_id, height=680, team_name="팀"):
     safe_team_name = json.dumps(f"{team_name}_결장자리포트_다크.png")
     wrapper_html = f"""
@@ -263,17 +264,16 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
     <body>
         <div class="btn-group">
             <button class="action-btn btn-img-copy" id="cafeImgCopyBtn" onclick="copyCafeImage()">
-                📸 [카페/SNS 전용] 고화질 다크 이미지 카드로 원클릭 복사 (클릭 후 Ctrl+V)
+                📸 [{team_name}] 고화질 다크 이미지 카드 원클릭 복사 (Ctrl+V)
             </button>
             <button class="action-btn btn-img-down" onclick="downloadCafeImage()">
-                📥 PNG 파일 저장
+                📥 PNG 저장
             </button>
         </div>
         <div class="preview-box">
             <div id="cafe-capture-area">{html_content}</div>
         </div>
         <script>
-            // 🌟 외곽 흰색 배경만 추적하여 투명화하는 Flood-Fill 알고리즘 (로고 내부 흰색 100% 보존)
             function removeOuterWhiteBackground() {{
                 const imgs = document.querySelectorAll('img.auto-transparent-logo');
                 imgs.forEach(img => {{
@@ -294,13 +294,11 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                         const visited = new Uint8Array(w * h);
                         const queue = [];
 
-                        // 밝은 흰색/연회색 배경인지 판별 (R, G, B 모두 232 이상)
                         const isWhiteBg = (idx) => {{
                             const p = idx * 4;
                             return data[p + 3] > 0 && data[p] >= 232 && data[p + 1] >= 232 && data[p + 2] >= 232;
                         }};
 
-                        // 이미지의 상하좌우 바깥 테두리 픽셀에서 시작점 탐색
                         for (let x = 0; x < w; x++) {{
                             let topIdx = x;
                             let botIdx = (h - 1) * w + x;
@@ -314,11 +312,10 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                             if (!visited[rightIdx] && isWhiteBg(rightIdx)) {{ visited[rightIdx] = 1; queue.push(rightIdx); }}
                         }}
 
-                        // 바깥에서 연결된 흰색 배경만 따라가며 투명화 (안쪽 흰색은 외곽선에 막혀 보호됨)
                         let head = 0;
                         while (head < queue.length) {{
                             const curr = queue[head++];
-                            data[curr * 4 + 3] = 0; // 완전 투명화
+                            data[curr * 4 + 3] = 0;
 
                             const cx = curr % w;
                             const cy = (curr / w) | 0;
@@ -341,7 +338,6 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                             }}
                         }}
 
-                        // 외곽 경계선(Anti-aliasing)의 미세한 하얀 테두리를 부드럽게 반투명 처리
                         for (let y = 1; y < h - 1; y++) {{
                             for (let x = 1; x < w - 1; x++) {{
                                 const idx = y * w + x;
@@ -387,7 +383,7 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                             alert('🎉 배경이 투명화된 고화질 다크 스카우팅 카드가 복사되었습니다!\\n카페나 블로그 글쓰기 창에서 [Ctrl + V]를 누르세요.');
                         }} catch (err) {{
                             btn.innerText = origText;
-                            alert('클립보드 권한이 제한되었습니다. 우측의 [📥 PNG 파일 저장] 버튼을 이용해 주세요.');
+                            alert('클립보드 권한이 제한되었습니다. 우측의 [📥 PNG 저장] 버튼을 이용해 주세요.');
                         }}
                     }}, 'image/png');
                 }} catch (e) {{
@@ -411,16 +407,15 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
     components.html(wrapper_html, height=height, scrolling=True)
 
 
-# 페이지 설정 (와이드 모드)
+# =========================================================
+# ⚙️ 페이지 설정 및 데이터 로딩
+# =========================================================
 st.set_page_config(
     page_title="축구 결장자 & 징계 관리 전용 앱",
     page_icon="🚑",
     layout="wide"
 )
 
-# ---------------------------------------------------------
-# ⚙️ 설정: 구글 시트 ID 및 구단 로고 폴더 설정
-# ---------------------------------------------------------
 st.sidebar.markdown("### ⚙️ 데이터베이스 & 로고 설정")
 spreadsheet_id = st.sidebar.text_input(
     "구글 시트 Spreadsheet ID",
@@ -436,7 +431,6 @@ logo_folder_input = st.sidebar.text_input(
     help="구글 드라이브 축구구단_로고 폴더 링크가 기본으로 등록되어 있습니다."
 )
 
-# 시트 및 로고 데이터 로딩
 injury_sheet_name = "부상자명단"
 stats_sheet_name = "경기내용"
 
@@ -445,7 +439,6 @@ with st.spinner("구글 시트 및 드라이브 로고 데이터를 불러오는
     df_stats_red = load_sheet_data(stats_sheet_name, spreadsheet_id)
     logo_map = load_drive_logo_map(logo_folder_input)
 
-# 사이드바: 로고 연동 개수 실시간 표시 & 새로고침 버튼
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🛡️ 구단 로고 연동 상태")
 st.sidebar.success(f"현재 드라이브 로고: **총 {len(logo_map)}개** 파일 적용됨")
@@ -455,28 +448,28 @@ if st.sidebar.button("🔄 새 로고 파일 새로고침", use_container_width=
     get_logo_base64_src.clear()
     st.rerun()
 
-# 메인 타이틀
-st.title("🚑 팀별 부상자/결장자 명단 및 카드 리포트 (결장자 전용 경량 모듈)")
+st.title("🚑 팀별 부상자/결장자 명단 및 일괄 리포트 (매치업/멀티 지원)")
 st.markdown("---")
 
 if not spreadsheet_id:
     st.warning("⚠️ 왼쪽 사이드바에 구글 시트의 Spreadsheet ID를 입력해 주세요!")
     st.stop()
 
+
+# =========================================================
+# 🔧 공통 유틸리티 함수
+# =========================================================
 def extract_month_day(date_str):
     if not date_str or not str(date_str).strip():
         return None
     s = str(date_str).strip()
     digits = re.findall(r"\d+", s)
     if len(digits) >= 3:
-        m = int(digits[1])
-        d = int(digits[2])
-        return m * 100 + d
+        return int(digits[1]) * 100 + int(digits[2])
     elif len(digits) == 2:
-        m = int(digits[0])
-        d = int(digits[1])
-        return m * 100 + d
+        return int(digits[0]) * 100 + int(digits[1])
     return None
+
 
 def find_team_logo_id(team_name, l_map):
     if not team_name or not l_map:
@@ -490,10 +483,46 @@ def find_team_logo_id(team_name, l_map):
             return fid
     return None
 
-# 1. 퇴장 발생 경기 자동 추적 레이더
-with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 레이더] (놓친 징계 선수 찾기)", expanded=True):
+
+def get_team_injury_data(df, t_col, l_col, team_name, comp_name):
+    """특정 팀 & 대회 기준 결장 확정/의심 명단과 필터링된 DataFrame 반환"""
+    if df.empty or not t_col:
+        return pd.DataFrame(), [], []
+
+    sub_df = df[df[t_col].astype(str).str.strip() == str(team_name).strip()]
+    if comp_name != "전체 보기 (통합)" and l_col:
+        sub_df = sub_df[sub_df[l_col].astype(str).str.strip() == str(comp_name).strip()]
+
+    reason_col = None
+    if not sub_df.empty:
+        for c in sub_df.columns:
+            if any(k in c for k in ["결장사유", "사유", "비고"]):
+                reason_col = c
+                break
+        if reason_col is None and len(sub_df.columns) > 11:
+            reason_col = sub_df.columns[11]
+
+    confirmed, doubt = [], []
+    if not sub_df.empty and reason_col and reason_col in sub_df.columns:
+        for _, p_row in sub_df.iterrows():
+            p_dict = p_row.to_dict()
+            val_reason = str(p_dict.get(reason_col, "")).strip()
+            if "의심" in val_reason or "GTD" in val_reason:
+                doubt.append(p_dict)
+            else:
+                confirmed.append(p_dict)
+    elif not sub_df.empty:
+        confirmed = sub_df.to_dict("records")
+
+    return sub_df, confirmed, doubt
+
+
+# =========================================================
+# 🚨 1. 퇴장 발생 경기 자동 추적 레이더
+# =========================================================
+with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 레이더] (놓친 징계 선수 찾기)", expanded=False):
     st.caption("10번 '경기내용' 시트에 기록된 경기 중 퇴장(레드카드)이 발생한 매치업을 기간 및 리그별로 자동 추출합니다.")
-    
+
     date_col_name = None
     if not df_stats_red.empty:
         for c_cand in ["경기날짜", "날짜", "일자", "경기일자", "Date"]:
@@ -508,10 +537,9 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
     all_stat_leagues = ["전체 리그"]
     if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
         all_stat_leagues += sorted([str(x).strip() for x in df_stats_red[lg_col_name].dropna().unique().tolist() if str(x).strip()])
-    
+
     c_rc1, c_rc2, c_rc3 = st.columns([1, 1, 1])
     sel_rc_league = c_rc1.selectbox("조회할 리그", all_stat_leagues, key="rc_filter_league")
-    
     rc_date_from = c_rc2.text_input("시작 날짜 필터 (포함)", placeholder="예: 08.21 또는 25.08.21", key="rc_date_from")
     rc_date_to = c_rc3.text_input("종료 날짜 필터 (포함)", placeholder="예: 08.29 또는 25.08.29", key="rc_date_to")
 
@@ -522,7 +550,7 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
         def to_num_rc(val):
             try:
                 return float(str(val).replace("%", "").strip())
-            except:
+            except Exception:
                 return 0.0
 
         red_card_records = []
@@ -530,44 +558,44 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
             r_league = str(r.get(lg_col_name, "")).strip()
             r_date_raw = str(r.get(date_col_name, "")).strip() if date_col_name else ""
             r_date_val = extract_month_day(r_date_raw)
-            
+
             r_home = str(r.get("홈팀", "")).strip()
             r_away = str(r.get("원정팀", "")).strip()
-            
+
             rc_h = to_num_rc(r.get("퇴장_홈", 0))
             rc_a = to_num_rc(r.get("퇴장_원", 0))
 
             if sel_rc_league != "전체 리그" and r_league.upper() != sel_rc_league.upper():
                 continue
-
             if val_from is not None and r_date_val is not None:
                 if r_date_val < val_from:
                     continue
-            elif rc_date_from.strip():
-                if r_date_raw < rc_date_from.strip():
-                    continue
-
+            elif rc_date_from.strip() and r_date_raw < rc_date_from.strip():
+                continue
             if val_to is not None and r_date_val is not None:
                 if r_date_val > val_to:
                     continue
-            elif rc_date_to.strip():
-                if r_date_raw > rc_date_to.strip():
-                    continue
+            elif rc_date_to.strip() and r_date_raw > rc_date_to.strip():
+                continue
 
             if rc_h > 0 or rc_a > 0:
                 red_teams = []
-                if rc_h > 0: red_teams.append(f"🔴 홈팀 [{r_home}] ({int(rc_h)}명 퇴장)")
-                if rc_a > 0: red_teams.append(f"🔴 원정팀 [{r_away}] ({int(rc_a)}명 퇴장)")
+                if rc_h > 0:
+                    red_teams.append(f"🔴 홈팀 [{r_home}] ({int(rc_h)}명 퇴장)")
+                if rc_a > 0:
+                    red_teams.append(f"🔴 원정팀 [{r_away}] ({int(rc_a)}명 퇴장)")
 
                 red_card_records.append({
                     "경기날짜": r_date_raw if r_date_raw else "-",
-                    "리그": r_league, "매치업": f"{r_home} vs {r_away}",
+                    "리그": r_league,
+                    "매치업": f"{r_home} vs {r_away}",
                     "🚨 퇴장 발생 팀": " / ".join(red_teams),
-                    "홈 퇴장": int(rc_h), "원정 퇴장": int(rc_a)
+                    "홈 퇴장": int(rc_h),
+                    "원정 퇴장": int(rc_a)
                 })
 
         if red_card_records:
-            st.error(f"🚨 선택하신 조건에서 **총 {len(red_card_records)}건의 퇴장 발생 경기**가 발견되었습니다! 해당 팀의 선수를 아래 결장 명단에 등록하세요.")
+            st.error(f"🚨 선택하신 조건에서 **총 {len(red_card_records)}건의 퇴장 발생 경기**가 발견되었습니다!")
             st.dataframe(pd.DataFrame(red_card_records), use_container_width=True, hide_index=True)
         else:
             st.success("✅ 선택하신 기간 및 리그 조건에서 퇴장(레드카드)이 발생한 경기가 없습니다.")
@@ -583,7 +611,6 @@ league_col_name = "리그명" if not df_injuries.empty and "리그명" in df_inj
 all_known_teams = set()
 if not df_injuries.empty and team_col_name:
     all_known_teams.update(df_injuries[team_col_name].dropna().unique())
-
 if not df_stats_red.empty:
     for col_cand in ["홈팀", "Home"]:
         if col_cand in df_stats_red.columns:
@@ -593,20 +620,16 @@ if not df_stats_red.empty:
         if col_cand in df_stats_red.columns:
             all_known_teams.update(df_stats_red[col_cand].dropna().unique())
             break
-
 if logo_map:
     all_known_teams.update(logo_map.keys())
-
-fallback_teams = ["웨스트햄", "리버풀", "맨체스터시티", "아스날", "첼시", "토트넘", "맨체스터유나이티드", "뉴캐슬", "아스톤빌라", "브라이튼"]
-all_known_teams.update(fallback_teams)
-
-team_options = sorted([str(t).strip() for t in all_known_teams if str(t).strip() and str(t).strip() != "nan"])
+all_known_teams.update(["웨스트햄", "리버풀", "맨체스터시티", "아스날", "첼시", "토트넘", "맨체스터유나이티드", "뉴캐슬", "아스톤빌라", "브라이튼"])
+all_team_options = sorted([str(t).strip() for t in all_known_teams if str(t).strip() and str(t).strip() != "nan"])
 
 # 구단 로고 매칭 현황판
-matched_teams = [t for t in team_options if find_team_logo_id(t, logo_map)]
-unmatched_teams = [t for t in team_options if not find_team_logo_id(t, logo_map)]
+matched_teams = [t for t in all_team_options if find_team_logo_id(t, logo_map)]
+unmatched_teams = [t for t in all_team_options if not find_team_logo_id(t, logo_map)]
 
-with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이브 총 {len(logo_map)}개 파일 / 매칭 완료 {len(matched_teams)}개 팀, 미등록 {len(unmatched_teams)}개 팀)", expanded=False):
+with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이브 총 {len(logo_map)}개 / 매칭 {len(matched_teams)}개, 미등록 {len(unmatched_teams)}개)", expanded=False):
     st.caption("새 팀이 생기면 구글 드라이브 로고 폴더에 `한글팀명.png` (또는 `.jpg`) 파일을 넣은 뒤 왼쪽 사이드바의 [🔄 새 로고 파일 새로고침]을 누르세요.")
     l_col1, l_col2 = st.columns(2)
     with l_col1:
@@ -616,34 +639,15 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
-# =========================================================
-# 🎯 팀 & 대회 멀티 필터 영역
-# =========================================================
-c_s1, c_s2, c_s3 = st.columns([1.1, 1.2, 1.2])
-default_inj_idx = 0
-if "selected_scan_match" in st.session_state and st.session_state.selected_scan_match:
-    sm = st.session_state.selected_scan_match
-    if sm["home"] in team_options:
-        default_inj_idx = team_options.index(sm["home"])
 
-selected_team = c_s1.selectbox(
-    "1️⃣ 조회할 팀명 선택 (🛡️=로고보유)",
-    team_options,
-    index=default_inj_idx,
-    format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
-    key="inj_filter_team"
-)
-
+# =========================================================
+# 🎯 [핵심 개편] 1단계: 리그 먼저 선택 → 해당 리그 팀 자동 필터링
+# =========================================================
 base_competitions = [
     "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
     "UCL", "UEL", "UECL",
     "LaLiga", "SerieA", "Bundesliga", "Ligue1", "컵대회"
 ]
-
-team_competitions = []
-if not df_injuries.empty and team_col_name and league_col_name:
-    team_rows = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
-    team_competitions = [str(x).strip() for x in team_rows[league_col_name].dropna().unique() if str(x).strip() and str(x).strip() != "nan"]
 
 sheet_all_competitions = []
 if not df_injuries.empty and league_col_name:
@@ -652,21 +656,22 @@ if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
     sheet_all_competitions += [str(x).strip() for x in df_stats_red[lg_col_name].dropna().unique() if str(x).strip() and str(x).strip() != "nan"]
 
 comp_options = []
-for c in team_competitions + sheet_all_competitions + base_competitions:
+for c in sheet_all_competitions + base_competitions:
     if c not in comp_options:
         comp_options.append(c)
 comp_options.append("전체 보기 (통합)")
 comp_options.append("➕ 직접 입력 (새 대회/리그)")
 
-selected_comp_raw = c_s2.selectbox(
-    "2️⃣ 대회/리그 기준 선택 (스탯 분리)",
+c_lg1, c_lg2, c_lg3 = st.columns([1.1, 1.3, 1.1])
+selected_comp_raw = c_lg1.selectbox(
+    "1️⃣ 작업할 리그/대회 먼저 선택",
     comp_options,
     index=0,
-    help="현재 팀에 등록된 대회가 맨 위에 자동으로 표시되며, 목록에 없는 대회는 '➕ 직접 입력'을 선택해 바로 추가할 수 있습니다."
+    help="리그를 먼저 고르면 아래 팀 목록이 해당 리그 소속 팀 위주로 깔끔하게 필터링됩니다."
 )
 
 if selected_comp_raw == "➕ 직접 입력 (새 대회/리그)":
-    custom_comp_input = c_s2.text_input("새 대회/리그명 입력", placeholder="예: K리그1, 포르투갈리그 등", key="custom_comp_top")
+    custom_comp_input = c_lg1.text_input("새 대회/리그명 입력", placeholder="예: K리그1, 포르투갈리그 등", key="custom_comp_top")
     selected_comp = custom_comp_input.strip() if custom_comp_input.strip() else "기타리그"
 else:
     selected_comp = selected_comp_raw
@@ -697,21 +702,143 @@ auto_title_map = {
     "전체 보기 (통합)": "시즌 통합 기록"
 }
 default_title_val = auto_title_map.get(selected_comp.upper(), auto_title_map.get(selected_comp, f"{selected_comp} 기록"))
-inj_league_title = c_s3.text_input("3️⃣ 카드 리포트 기준 표기", value=default_title_val)
+inj_league_title = c_lg2.text_input("2️⃣ 카드 리포트 기준 표기", value=default_title_val)
 
-ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
+show_all_teams_toggle = c_lg3.checkbox("🌐 타 리그/전체 팀도 목록에 표시", value=False, help="체크하면 선택한 리그에 아직 기록이 없는 팀도 모두 선택할 수 있습니다.")
+
+# 선택된 리그에 속한 팀 자동 추출
+league_teams_set = set()
+if selected_comp != "전체 보기 (통합)":
+    if not df_injuries.empty and team_col_name and league_col_name:
+        lg_inj = df_injuries[df_injuries[league_col_name].astype(str).str.strip().str.upper() == selected_comp.upper()]
+        league_teams_set.update(lg_inj[team_col_name].dropna().astype(str).str.strip().tolist())
+    if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
+        lg_st = df_stats_red[df_stats_red[lg_col_name].astype(str).str.strip().str.upper() == selected_comp.upper()]
+        for col_cand in ["홈팀", "Home", "원정팀", "Away"]:
+            if col_cand in lg_st.columns:
+                league_teams_set.update(lg_st[col_cand].dropna().astype(str).str.strip().tolist())
+
+league_teams_set = {t for t in league_teams_set if t and t != "nan"}
+if show_all_teams_toggle or not league_teams_set or selected_comp == "전체 보기 (통합)":
+    team_options = all_team_options
+else:
+    team_options = sorted(league_teams_set)
+
 
 # =========================================================
-# 🛠️ 선수 관리 영역 (3단 와이드 배치)
+# 🧺 [핵심 개편] 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
+# =========================================================
+st.markdown("#### 🧺 오늘 작성할 경기 / 팀 작업 바구니")
+work_mode = st.radio(
+    "출력 및 작업 방식 선택",
+    ["🤝 매치업(홈 vs 원정) 묶음 모드", "🧺 여러 팀 다중 선택 모드"],
+    horizontal=True,
+    label_visibility="collapsed"
+)
+
+# 세션 상태 초기화 (리그 바뀌면 매치업 목록은 유지하되 필요시 비우기 버튼 제공)
+if "matchup_queue" not in st.session_state:
+    st.session_state.matchup_queue = []
+
+active_teams = []
+matchup_list = []
+
+if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
+    m_c1, m_c2, m_c3, m_c4 = st.columns([1.4, 1.4, 0.8, 0.7])
+    pick_home = m_c1.selectbox(
+        "🏠 홈팀 선택",
+        team_options,
+        index=0,
+        format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
+        key="pick_match_home"
+    )
+    default_away_idx = 1 if len(team_options) > 1 else 0
+    pick_away = m_c2.selectbox(
+        "✈️ 원정팀 선택",
+        team_options,
+        index=default_away_idx,
+        format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
+        key="pick_match_away"
+    )
+    m_c3.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+    if m_c3.button("➕ 매치업 추가", type="primary", use_container_width=True):
+        if pick_home == pick_away:
+            st.warning("홈팀과 원정팀이 같습니다.")
+        elif (pick_home, pick_away) in st.session_state.matchup_queue:
+            st.info("이미 추가된 매치업입니다.")
+        else:
+            st.session_state.matchup_queue.append((pick_home, pick_away))
+            st.rerun()
+
+    m_c4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+    if m_c4.button("🗑️ 전체 비우기", use_container_width=True):
+        st.session_state.matchup_queue = []
+        st.rerun()
+
+    # 현재 담긴 매치업 표시 및 개별 삭제
+    if st.session_state.matchup_queue:
+        st.caption(f"📌 현재 작업 바구니에 담긴 매치업: **총 {len(st.session_state.matchup_queue)}경기** (아래에서 바로 수정 & 한 번에 복사 가능)")
+        q_cols = st.columns(min(4, max(1, len(st.session_state.matchup_queue))))
+        for idx_m, (mh, ma) in enumerate(st.session_state.matchup_queue):
+            with q_cols[idx_m % len(q_cols)]:
+                if st.button(f"❌ {mh} vs {ma}", key=f"del_match_{idx_m}", use_container_width=True):
+                    st.session_state.matchup_queue.pop(idx_m)
+                    st.rerun()
+        matchup_list = list(st.session_state.matchup_queue)
+    else:
+        # 바구니가 비어 있으면 현재 드롭다운에 선택된 1경기를 즉시 미리보기로 사용
+        matchup_list = [(pick_home, pick_away)] if pick_home != pick_away else [(pick_home,)]
+        st.info("💡 위에서 **[➕ 매치업 추가]**를 눌러 여러 경기를 쌓아둘 수 있습니다. (추가 전에는 현재 선택된 1경기가 바로 표시됩니다.)")
+
+    for pair in matchup_list:
+        for t in pair:
+            if t not in active_teams:
+                active_teams.append(t)
+
+else:
+    # 여러 팀 다중 선택 모드
+    default_multi = team_options[:2] if len(team_options) >= 2 else team_options
+    selected_multi_teams = st.multiselect(
+        f"오늘 작업할 [{selected_comp}] 팀들을 한 번에 모두 선택하세요 (선택 순서대로 리포트 생성)",
+        options=team_options,
+        default=default_multi,
+        format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
+        key=f"multi_teams_{selected_comp}"
+    )
+    active_teams = selected_multi_teams if selected_multi_teams else [team_options[0]]
+
+# 선수 추가/수정/삭제(CRUD) 대상 팀 선택 (바구니에 담긴 팀이 맨 위에 노출)
+edit_team_candidates = active_teams + [t for t in team_options if t not in active_teams]
+selected_team = st.selectbox(
+    "✏️ 아래 [선수 추가 / 복제 / 수정 / 복귀] 작업을 진행할 대상 팀",
+    edit_team_candidates,
+    index=0,
+    format_func=lambda t: f"⭐ {t} (작업 바구니)" if t in active_teams else f"⚪ {t}",
+    key="crud_target_team"
+)
+
+ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
+    # 선택된 CRUD 대상 팀의 등록 대회 목록 (타 대회 명단 복제용)
+team_competitions = []
+if not df_injuries.empty and team_col_name and league_col_name:
+    team_rows_crud = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
+    team_competitions = [
+        str(x).strip()
+        for x in team_rows_crud[league_col_name].dropna().unique()
+        if str(x).strip() and str(x).strip() != "nan"
+    ]
+
+# =========================================================
+# 🛠️ 선수 관리 영역 (3단 와이드 배치 — 선택한 대상 팀 기준)
 # =========================================================
 col_btn1, col_btn2, col_btn3 = st.columns([1.8, 1.2, 1.0])
 
 # [왼쪽 넓은 칸] 새로운 결장 선수 추가
 with col_btn1:
-    with st.expander("➕ 결장 선수 추가 (넓은 입력창)", expanded=False):
+    with st.expander(f"➕ [{selected_team}] 결장 선수 추가 (넓은 입력창)", expanded=False):
         f_s1, f_s2, f_s3 = st.columns([0.8, 1.2, 1.2])
         add_season = f_s1.text_input("시즌", value="25-26", key="add_inj_season")
-        
+
         add_comp_list = [c for c in comp_options if c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]]
         if selected_comp not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"] and selected_comp not in add_comp_list:
             add_comp_list.insert(0, selected_comp)
@@ -719,7 +846,7 @@ with col_btn1:
 
         default_add_idx = add_comp_list.index(selected_comp) if selected_comp in add_comp_list else 0
         sel_add_league = f_s2.selectbox("대회/리그 선택", add_comp_list, index=default_add_idx, key="add_inj_league_sel")
-        
+
         if sel_add_league == "➕ 직접 입력":
             add_league = f_s2.text_input("새 대회명 직접 입력", placeholder="예: 에레디비지에, 챔피언십", key="add_inj_league_custom")
         else:
@@ -774,11 +901,11 @@ with col_btn1:
 
 # [가운데 칸] 위: 타 대회용 명단 복제 / 아래: 선수 정보 및 스탯 수정
 with col_btn2:
-    with st.expander("⚡ 타 대회용 명단 복제", expanded=False):
+    with st.expander(f"⚡ [{selected_team}] 타 대회용 명단 복제", expanded=False):
         st.caption("다친 선수는 동일한데 챔스/유로파/컵대회 스탯만 다르게 써야 할 때, 기존 대회 명단을 새 대회용으로 1초 만에 복사합니다.")
         if not df_injuries.empty and team_col_name and league_col_name and team_competitions:
             src_comp = st.selectbox("가져올 원본 대회", team_competitions, key="clone_src_comp")
-            
+
             clone_target_list = ["UCL", "UEL", "UECL", "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에", "컵대회"]
             for c in comp_options:
                 if c not in clone_target_list and c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]:
@@ -836,7 +963,7 @@ with col_btn2:
         else:
             st.info(f"[{selected_team}]에 먼저 기본 대회 결장자를 1명 이상 등록해 주세요.")
 
-    with st.expander("✏️ 선수 정보/스탯 수정", expanded=False):
+    with st.expander(f"✏️ [{selected_team}] 선수 정보/스탯 수정", expanded=False):
         if not df_injuries.empty and team_col_name:
             filtered_df_edit = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
             if selected_comp != "전체 보기 (통합)" and league_col_name:
@@ -857,12 +984,12 @@ with col_btn2:
                     st.session_state.edit_selected_idx = edit_player_ids[0]
 
                 sel_idx = st.selectbox(
-                    "수정할 선수 선택", 
-                    edit_player_ids, 
-                    format_func=lambda x: edit_player_labels[x], 
+                    "수정할 선수 선택",
+                    edit_player_ids,
+                    format_func=lambda x: edit_player_labels[x],
                     key="edit_selected_idx"
                 )
-                
+
                 target_row_data = filtered_df_edit.loc[sel_idx]
 
                 e_col1, e_col2 = st.columns(2)
@@ -877,7 +1004,7 @@ with col_btn2:
                     e_league = e_col1.text_input("새 대회명 입력", value=curr_lg_val, key=f"edit_lg_custom_{sel_idx}")
                 else:
                     e_league = sel_edit_lg
-                
+
                 pos_list = ["FW", "MF", "DF", "GK"]
                 curr_pos = str(target_row_data.get("포지션", target_row_data.get(df_injuries.columns[5], "MF")))
                 pos_idx = pos_list.index(curr_pos) if curr_pos in pos_list else 1
@@ -895,15 +1022,15 @@ with col_btn2:
 
                 curr_role = str(target_row_data.get("역할", target_row_data.get(df_injuries.columns[10], "주전"))).strip()
                 dynamic_role_options = ROLE_OPTIONS if curr_role in ROLE_OPTIONS else [curr_role] + ROLE_OPTIONS
-                
+
                 er_col1, er_col2 = st.columns(2)
                 e_role = er_col1.selectbox("팀 내 역할 수정", dynamic_role_options, index=dynamic_role_options.index(curr_role), key=f"edit_role_{sel_idx}")
-                
+
                 reason_list = ["부상", "결장의심", "징계/퇴장", "기타"]
                 curr_reason = str(target_row_data.get("결장사유", target_row_data.get("사유", target_row_data.get(df_injuries.columns[11], "부상"))))
                 reason_idx = reason_list.index(curr_reason) if curr_reason in reason_list else 0
                 e_reason = er_col2.selectbox("결장 사유 수정", reason_list, index=reason_idx, key=f"edit_reason_{sel_idx}")
-                
+
                 e_note = st.text_input("특이사항 수정", value=str(target_row_data.get("특이사항", target_row_data.get(df_injuries.columns[12], "-"))), key=f"edit_note_{sel_idx}")
 
                 if st.button("🔄 정보 갱신하기", type="primary", use_container_width=True):
@@ -912,7 +1039,7 @@ with col_btn2:
                         try:
                             spreadsheet = client.open_by_key(spreadsheet_id)
                             ws_inj = spreadsheet.worksheet(injury_sheet_name)
-                            
+
                             updated_row_values = [
                                 str(target_row_data.get("시즌", "25-26")),
                                 e_league.strip(),
@@ -942,7 +1069,7 @@ with col_btn2:
 
 # [오른쪽 칸] 복귀 선수 제외
 with col_btn3:
-    with st.expander("🗑️ 복귀 선수 제외", expanded=False):
+    with st.expander(f"🗑️ [{selected_team}] 복귀 선수 제외", expanded=False):
         if not df_injuries.empty and team_col_name:
             filtered_df_rm = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
             if selected_comp != "전체 보기 (통합)" and league_col_name:
@@ -956,10 +1083,10 @@ with col_btn3:
                     en = row.get("선수영문명", "")
                     name_display = f"[{lg_tag}] {kr} ({en})" if kr and en else f"[{lg_tag}] {kr or en}"
                     player_options.append((idx, name_display, kr, en))
-                
+
                 sel_player_to_remove = st.selectbox("복귀한 선수 선택", player_options, format_func=lambda x: x[1], key="sel_remove_player")
                 del_all_comps = st.checkbox("이 선수를 모든 대회(리그+챔스 등)에서 한 번에 복귀(삭제) 처리", value=True)
-                
+
                 if st.button("🚀 복귀 완료 (삭제)", type="secondary", use_container_width=True):
                     client = get_gspread_client()
                     if client:
@@ -967,7 +1094,7 @@ with col_btn3:
                             try:
                                 spreadsheet = client.open_by_key(spreadsheet_id)
                                 ws_inj = spreadsheet.worksheet(injury_sheet_name)
-                                
+
                                 if del_all_comps:
                                     target_kr, target_en = sel_player_to_remove[2], sel_player_to_remove[3]
                                     team_all_rows = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
@@ -997,68 +1124,114 @@ with col_btn3:
 st.markdown("---")
 
 # =========================================================
-# 📊 선택된 팀 & 대회 기준 결장자 필터링 및 2개 탭(블로그용 / 카페용) 출력
+# 📊 작업 바구니 일괄 출력 (탭 1: 네이버 블로그 / 탭 2: 카페·SNS)
 # =========================================================
-filtered_df = pd.DataFrame()
-if not df_injuries.empty and team_col_name:
-    filtered_df = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
-    if selected_comp != "전체 보기 (통합)" and league_col_name:
-        filtered_df = filtered_df[filtered_df[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
+st.subheader(f"📋 [{selected_comp}] 리포트 출력 대기열 — 총 {len(active_teams)}개 팀 ({', '.join(active_teams)})")
 
-reason_col = None
-if not filtered_df.empty:
-    for c in filtered_df.columns:
-        if any(k in c for k in ["결장사유", "사유", "비고"]):
-            reason_col = c
-            break
-    if reason_col is None and len(filtered_df.columns) > 11:
-        reason_col = filtered_df.columns[11]
-
-confirmed_players = []
-doubt_players = []
-
-if not filtered_df.empty and reason_col and reason_col in filtered_df.columns:
-    for _, p_row in filtered_df.iterrows():
-        p_dict = p_row.to_dict()
-        val_reason = str(p_dict.get(reason_col, "")).strip()
-        if "의심" in val_reason or "GTD" in val_reason:
-            doubt_players.append(p_dict)
-        else:
-            confirmed_players.append(p_dict)
-elif not filtered_df.empty:
-    confirmed_players = filtered_df.to_dict("records")
-
-matched_logo_id = find_team_logo_id(selected_team, logo_map)
-team_logo_base64 = get_logo_base64_src(matched_logo_id) if matched_logo_id else ""
-
-logo_status_badge = "🛡️ 카페용 다크 카드 로고 연동됨 (외곽 배경 자동 투명화)" if team_logo_base64 else "⚠️ 로고 미등록 (기본 아이콘 표시)"
-st.subheader(f"📋 [{selected_team}] ({selected_comp}) 결장자 현황 (총 {len(filtered_df)}명) — {logo_status_badge}")
-
-# 탭 1: 네이버 블로그용 (기존 텍스트 표) / 탭 2: 카페용 (고화질 다크 스카우팅 이미지)
 tab_blog, tab_cafe = st.tabs([
-    "📝 네이버 블로그용 (텍스트 표 원클릭 복사)",
-    "🎨 카페/SNS용 (로고 포함 고화질 다크 이미지 복사 ⭐)"
+    "📝 네이버 블로그용 (매치업 / 일괄 원클릭 복사 ⭐)",
+    "🎨 카페/SNS용 (로고 포함 고화질 다크 이미지 일괄 출력)"
 ])
 
+# --- 탭 1: 네이버 블로그용 ---
 with tab_blog:
-    st.markdown(f"##### 📝 [네이버 블로그 전용] [{selected_team}] 텍스트 표 리포트 ({selected_comp})")
-    st.caption("기존처럼 이미지 없이 순수 텍스트와 표 서식으로만 복사되어 네이버 블로그 검색 노출(SEO)에 최적화되어 있습니다.")
-    naver_inj_html = generate_naver_injury_infographic(
-        selected_team, inj_league_title, confirmed_players, doubt_players
-    )
-    render_clipboard_component(naver_inj_html, "t5_clip_blog", height=540)
+    if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
+        st.caption("각 매치업의 홈팀 + 원정팀 표가 한 번에 묶여서 복사됩니다. 여러 경기를 담았다면 맨 아래에서 전체 경기를 한 번에 복사할 수도 있습니다.")
+        all_matchup_htmls = []
 
-with tab_cafe:
-    st.markdown(f"##### 🎨 [카페/SNS 전용] [{selected_team}] 다크 스카우팅 리포트 카드 ({selected_comp})")
-    st.caption("구단 로고의 바깥 흰색 배경만 자동으로 투명화하여 다크 슬롯에 자연스럽게 합성합니다. 파란색 버튼을 누른 뒤 카페 글쓰기에서 Ctrl+V를 누르세요!")
-    cafe_dark_html = generate_cafe_dark_infographic(
-        selected_team, inj_league_title, confirmed_players, doubt_players, logo_src=team_logo_base64
-    )
-    dynamic_height = max(580, 380 + len(filtered_df) * 75)
-    render_cafe_image_component(cafe_dark_html, "t5_clip_cafe", height=dynamic_height, team_name=selected_team)
+        for m_idx, pair in enumerate(matchup_list):
+            pair_htmls = []
+            pair_total_rows = 0
+            for t_name in pair:
+                sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
+                pair_total_rows += len(sub_df)
+                pair_htmls.append(generate_naver_injury_infographic(t_name, inj_league_title, conf_p, doubt_p))
 
-with st.expander("🔍 시트에 저장된 원본 데이터 표 보기"):
-    if not filtered_df.empty:
-        st.dataframe(filtered_df, use_container_width=True, hide_index=True)
+            combined_pair_html = combine_naver_infographics(pair_htmls)
+            all_matchup_htmls.append(combined_pair_html)
+
+            match_title = " vs ".join(pair)
+            st.markdown(f"##### ⚽ 매치업 {m_idx + 1}: [{match_title}] ({selected_comp})")
+            est_height = min(980, max(480, 320 * len(pair) + pair_total_rows * 45))
+            render_clipboard_component(
+                combined_pair_html,
+                f"t5_clip_match_{m_idx}",
+                height=est_height,
+                button_label=f"📋 [{match_title}] 홈+원정 표 한 번에 복사 (클릭 후 Ctrl+V)"
+            )
+
+        if len(all_matchup_htmls) > 1:
+            st.markdown("---")
+            with st.expander(f"🚀 [전체 {len(all_matchup_htmls)}경기] 블로그 표 통째로 한 번에 복사하기", expanded=False):
+                mega_html = combine_naver_infographics(all_matchup_htmls)
+                render_clipboard_component(
+                    mega_html,
+                    "t5_clip_match_all",
+                    height=680,
+                    button_label=f"📋 전체 {len(all_matchup_htmls)}경기 ({len(active_teams)}개 팀) 표 통째로 원클릭 복사"
+                )
+
     else:
-        st.info(f"💡 [{selected_team}]의 [{selected_comp}] 대회에 등록된 부상/결장 선수 데이터가 없습니다. (다른 대회 명단이 있다면 '⚡ 타 대회용 명단 복제'를 눌러 생성해 보세요!)")
+        st.caption("선택한 여러 팀의 텍스트 표를 한 번에 통째로 복사하거나, 아래에서 팀별로 개별 복사할 수 있습니다.")
+        multi_htmls = []
+        total_rows_multi = 0
+        team_html_map = {}
+
+        for t_name in active_teams:
+            sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
+            total_rows_multi += len(sub_df)
+            t_html = generate_naver_injury_infographic(t_name, inj_league_title, conf_p, doubt_p)
+            multi_htmls.append(t_html)
+            team_html_map[t_name] = (t_html, len(sub_df))
+
+        combined_all_html = combine_naver_infographics(multi_htmls)
+        est_all_height = min(980, max(540, 260 * len(active_teams) + total_rows_multi * 40))
+        render_clipboard_component(
+            combined_all_html,
+            "t5_clip_multi_all",
+            height=est_all_height,
+            button_label=f"📋 선택한 {len(active_teams)}개 팀 ({', '.join(active_teams)}) 표 한 번에 통째로 복사"
+        )
+
+        if len(active_teams) > 1:
+            with st.expander("📌 팀별 개별 복사 펼치기", expanded=False):
+                for idx_t, t_name in enumerate(active_teams):
+                    t_html, r_cnt = team_html_map[t_name]
+                    st.markdown(f"**[{t_name}]** ({r_cnt}명)")
+                    render_clipboard_component(
+                        t_html,
+                        f"t5_clip_single_{idx_t}",
+                        height=max(420, 280 + r_cnt * 45),
+                        button_label=f"📋 [{t_name}] 단독 복사"
+                    )
+
+# --- 탭 2: 카페/SNS용 ---
+with tab_cafe:
+    st.caption("작업 바구니에 담긴 팀들의 다크 스카우팅 카드가 순서대로 표시됩니다. 각 카드의 파란색 복사 버튼이나 PNG 저장 버튼을 바로 눌러 사용하세요!")
+    for idx_c, t_name in enumerate(active_teams):
+        sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
+        matched_logo_id = find_team_logo_id(t_name, logo_map)
+        team_logo_base64 = get_logo_base64_src(matched_logo_id) if matched_logo_id else ""
+
+        logo_badge = "🛡️ 로고 연동됨" if team_logo_base64 else "⚠️ 로고 미등록"
+        st.markdown(f"##### 🎨 [{t_name}] 다크 스카우팅 카드 ({len(sub_df)}명 · {logo_badge})")
+        cafe_dark_html = generate_cafe_dark_infographic(
+            t_name, inj_league_title, conf_p, doubt_p, logo_src=team_logo_base64
+        )
+        dynamic_height = max(580, 380 + len(sub_df) * 75)
+        render_cafe_image_component(cafe_dark_html, f"t5_clip_cafe_{idx_c}", height=dynamic_height, team_name=t_name)
+
+# =========================================================
+# 🔍 하단: 작업 바구니 팀들의 시트 원본 데이터 모아보기
+# =========================================================
+with st.expander(f"🔍 시트에 저장된 원본 데이터 표 보기 (작업 바구니 {len(active_teams)}개 팀)", expanded=False):
+    if not df_injuries.empty and team_col_name:
+        basket_df = df_injuries[df_injuries[team_col_name].astype(str).str.strip().isin(active_teams)]
+        if selected_comp != "전체 보기 (통합)" and league_col_name:
+            basket_df = basket_df[basket_df[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
+        if not basket_df.empty:
+            st.dataframe(basket_df, use_container_width=True, hide_index=True)
+        else:
+            st.info(f"💡 선택하신 팀들의 [{selected_comp}] 대회에 등록된 부상/결장 선수 데이터가 없습니다.")
+    else:
+        st.info("시트에 등록된 데이터가 없습니다.")
