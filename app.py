@@ -295,12 +295,17 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                         const visited = new Uint8Array(w * h);
                         const queue = [];
 
-                        // 흰색 + 가짜 체크무늬 연회색 무채색 배경 자동 제거
+                        // 흰색 + 가짜 체크무늬 배경 제거 (로고 중앙부 흰색 100% 보호)
                         const isWhiteBg = (idx) => {{
+                            const cx = idx % w;
+                            const cy = (idx / w) | 0;
+                            if (cx > w * 0.26 && cx < w * 0.74 && cy > h * 0.26 && cy < h * 0.74) {{
+                                return false;
+                            }}
                             const p = idx * 4;
                             const r = data[p], g = data[p + 1], b = data[p + 2], a = data[p + 3];
                             const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
-                            return a > 0 && minC >= 175 && (maxC - minC) <= 20;
+                            return a > 0 && minC >= 195 && (maxC - minC) <= 14;
                         }};
 
                         for (let x = 0; x < w; x++) {{
@@ -463,12 +468,17 @@ def render_cafe_bulk_zip_component(team_html_pairs, component_id, height=85):
                         const visited = new Uint8Array(w * h);
                         const queue = [];
 
-                        // 흰색 + 가짜 체크무늬 연회색 무채색 배경 자동 제거
+                        // 흰색 + 가짜 체크무늬 배경 제거 (로고 중앙부 흰색 100% 보호)
                         const isWhiteBg = (idx) => {{
+                            const cx = idx % w;
+                            const cy = (idx / w) | 0;
+                            if (cx > w * 0.26 && cx < w * 0.74 && cy > h * 0.26 && cy < h * 0.74) {{
+                                return false;
+                            }}
                             const p = idx * 4;
                             const r = data[p], g = data[p + 1], b = data[p + 2], a = data[p + 3];
                             const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
-                            return a > 0 && minC >= 175 && (maxC - minC) <= 20;
+                            return a > 0 && minC >= 195 && (maxC - minC) <= 14;
                         }};
 
                         for (let x = 0; x < w; x++) {{
