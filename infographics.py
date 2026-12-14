@@ -7,7 +7,7 @@ import json
 # =========================================================
 def get_role_badge_html(role, is_dark=False):
     role_str = str(role).strip() if role else "-"
-    
+
     if "핵심" in role_str:
         bg_color = "#7c3aed"  # 보라색 (핵심 주전)
         border_color = "#a78bfa"
@@ -36,10 +36,21 @@ def get_role_badge_html(role, is_dark=False):
 
 
 # =========================================================
-# 1️⃣ [탭 1: 네이버 블로그 전용] 텍스트 표 복사 렌더러 (기존 방식 복원)
+# 🔗 여러 팀 네이버 블로그 표를 하나로 합치는 헬퍼 함수
 # =========================================================
-def render_clipboard_component(html_content, component_id, height=520):
+def combine_naver_infographics(html_list):
+    if not html_list:
+        return ""
+    spacer = "<div style='height: 24px; line-height: 24px;'>&nbsp;</div>"
+    return spacer.join(html_list)
+
+
+# =========================================================
+# 1️⃣ [탭 1: 네이버 블로그 전용] 텍스트 표 복사 렌더러
+# =========================================================
+def render_clipboard_component(html_content, component_id, height=520, button_label=None):
     escaped_html = json.dumps(html_content)
+    btn_text = button_label or "📋 [네이버 블로그 텍스트/표 서식 원클릭 복사하기] (클릭 후 블로그에 Ctrl+V)"
     wrapper_html = f"""
     <!DOCTYPE html>
     <html>
@@ -79,7 +90,7 @@ def render_clipboard_component(html_content, component_id, height=520):
     </head>
     <body>
         <button class="copy-btn" onclick="copyHtmlToClipboard()">
-            📋 [네이버 블로그 텍스트/표 서식 원클릭 복사하기] (클릭 후 블로그에 Ctrl+V)
+            {btn_text}
         </button>
         <div class="preview-box">
             {html_content}
@@ -218,16 +229,13 @@ def generate_naver_injury_infographic(team_name, league_title, confirmed_list, d
     </table>
     """
     return html
-
-
-# =========================================================
+    # =========================================================
 # 2️⃣ [탭 2: 카페/SNS 전용] 다크 스카우팅 대시보드 이미지 생성기
 # =========================================================
 def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doubt_list, logo_src=""):
     all_players = confirmed_list + doubt_list
     total_out = len(all_players)
-    
-    # 주전급(핵심 주전 + 주전) 인원 및 합산 공격포인트 계산
+
     key_out = 0
     total_goals = 0
     total_assists = 0
@@ -244,7 +252,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
         except Exception:
             pass
 
-    # 구단 로고 박스 (흰 배경 로고가 엠블럼 배지처럼 보이도록 디자인)
     if logo_src:
         logo_box_html = f"""
         <div style="width: 68px; height: 68px; background: #ffffff; border: 2px solid #38bdf8; border-radius: 16px; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 15px rgba(56, 189, 248, 0.25); padding: 6px; box-sizing: border-box; flex-shrink: 0;">
@@ -252,13 +259,12 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
         </div>
         """
     else:
-        logo_box_html = f"""
+        logo_box_html = """
         <div style="width: 68px; height: 68px; background: #1e293b; border: 2px solid #38bdf8; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 30px; flex-shrink: 0;">
             🛡️
         </div>
         """
 
-    # 포지션별 포인트 색상
     def get_pos_chip(pos):
         p_str = str(pos).strip().upper()
         if p_str == "FW":
@@ -273,8 +279,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
 
     html = f"""
     <div style="width: 100%; max-width: 650px; margin: 0 auto; background-color: #0b1120; background-image: radial-gradient(rgba(56, 189, 248, 0.08) 1px, transparent 1px); background-size: 18px 18px; border: 1px solid #1e293b; border-radius: 18px; padding: 22px; box-sizing: border-box; font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; color: #f8fafc; box-shadow: 0 12px 30px rgba(0,0,0,0.5);">
-        
-        <!-- 상단 캡슐 태그 바 -->
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
             <div style="display: flex; gap: 8px; align-items: center;">
                 <span style="background: linear-gradient(90deg, #dc2626, #ef4444); color: #ffffff; font-size: 11px; font-weight: 800; padding: 4px 12px; border-radius: 999px; letter-spacing: 0.5px;">SQUAD INJURY REPORT</span>
@@ -285,7 +289,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
             </div>
         </div>
 
-        <!-- 메인 구단 헤더 박스 -->
         <div style="background: linear-gradient(135deg, #111827 0%, #1e293b 100%); border: 1px solid #334155; border-radius: 14px; padding: 18px 20px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px;">
             <div style="display: flex; align-items: center; gap: 16px;">
                 {logo_box_html}
@@ -305,7 +308,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
             </div>
         </div>
 
-        <!-- 4칸 핵심 요약 스탯 카드 (스카우팅 리포트 스타일) -->
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px;">
             <div style="background: #111827; border: 1px solid #1e293b; border-top: 2px solid #f8fafc; border-radius: 10px; padding: 10px 8px; text-align: center;">
                 <div style="font-size: 10px; color: #94a3b8; font-weight: bold;">총 이탈 인원</div>
@@ -338,7 +340,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
         </div>
         """
 
-    # 결장 확정 명단 렌더링
     if confirmed_list:
         html += """
         <div style="background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 14px;">
@@ -385,7 +386,6 @@ def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doub
             """
         html += "</div>"
 
-    # 결장 의심 명단 렌더링
     if doubt_list:
         html += """
         <div style="background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 14px;">
@@ -448,55 +448,15 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
         <meta charset="utf-8">
         <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
         <style>
-            body {{
-                margin: 0;
-                padding: 10px;
-                font-family: 'Malgun Gothic', sans-serif;
-                background-color: transparent;
-            }}
-            .btn-group {{
-                display: flex;
-                gap: 10px;
-                margin-bottom: 14px;
-            }}
-            .action-btn {{
-                flex: 1;
-                color: #ffffff;
-                font-size: 15px;
-                font-weight: bold;
-                padding: 13px 12px;
-                border: none;
-                border-radius: 8px;
-                cursor: pointer;
-                box-shadow: 0 4px 6px rgba(0,0,0,0.15);
-            }}
-            .btn-img-copy {{
-                background: linear-gradient(90deg, #2563eb, #3b82f6);
-            }}
-            .btn-img-copy:hover {{
-                background: linear-gradient(90deg, #1d4ed8, #2563eb);
-            }}
-            .btn-img-down {{
-                flex: 0.35;
-                background-color: #334155;
-            }}
-            .btn-img-down:hover {{
-                background-color: #1e293b;
-            }}
-            .preview-box {{
-                background-color: #060911;
-                border: 1px solid #1e293b;
-                border-radius: 14px;
-                padding: 18px;
-                overflow-x: auto;
-                display: flex;
-                justify-content: center;
-            }}
-            #cafe-capture-area {{
-                display: inline-block;
-                width: 100%;
-                max-width: 650px;
-            }}
+            body {{ margin: 0; padding: 10px; font-family: 'Malgun Gothic', sans-serif; background-color: transparent; }}
+            .btn-group {{ display: flex; gap: 10px; margin-bottom: 14px; }}
+            .action-btn {{ flex: 1; color: #ffffff; font-size: 15px; font-weight: bold; padding: 13px 12px; border: none; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 6px rgba(0,0,0,0.15); }}
+            .btn-img-copy {{ background: linear-gradient(90deg, #2563eb, #3b82f6); }}
+            .btn-img-copy:hover {{ background: linear-gradient(90deg, #1d4ed8, #2563eb); }}
+            .btn-img-down {{ flex: 0.35; background-color: #334155; }}
+            .btn-img-down:hover {{ background-color: #1e293b; }}
+            .preview-box {{ background-color: #060911; border: 1px solid #1e293b; border-radius: 14px; padding: 18px; overflow-x: auto; display: flex; justify-content: center; }}
+            #cafe-capture-area {{ display: inline-block; width: 100%; max-width: 650px; }}
         </style>
     </head>
     <body>
@@ -508,13 +468,9 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                 📥 PNG 파일 저장
             </button>
         </div>
-
         <div class="preview-box">
-            <div id="cafe-capture-area">
-                {html_content}
-            </div>
+            <div id="cafe-capture-area">{html_content}</div>
         </div>
-
         <script>
             async function copyCafeImage() {{
                 const btn = document.getElementById('cafeImgCopyBtn');
@@ -522,11 +478,7 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                 btn.innerText = '⏳ 고화질 다크 이미지 렌더링 중...';
                 try {{
                     const target = document.getElementById('cafe-capture-area');
-                    const canvas = await html2canvas(target, {{
-                        scale: 2,
-                        useCORS: true,
-                        backgroundColor: '#0b1120'
-                    }});
+                    const canvas = await html2canvas(target, {{ scale: 2, useCORS: true, backgroundColor: '#0b1120' }});
                     canvas.toBlob(async (blob) => {{
                         try {{
                             const item = new ClipboardItem({{ 'image/png': blob }});
@@ -546,11 +498,7 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
 
             async function downloadCafeImage() {{
                 const target = document.getElementById('cafe-capture-area');
-                const canvas = await html2canvas(target, {{
-                    scale: 2,
-                    useCORS: true,
-                    backgroundColor: '#0b1120'
-                }});
+                const canvas = await html2canvas(target, {{ scale: 2, useCORS: true, backgroundColor: '#0b1120' }});
                 const link = document.createElement('a');
                 link.download = {safe_team_name};
                 link.href = canvas.toDataURL('image/png');
