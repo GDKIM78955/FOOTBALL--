@@ -1,3 +1,6 @@
+# =========================================================
+# === [PART 1] 임포트 & 카페 다크 카드 / 이미지 복사 엔진 ===
+# =========================================================
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
@@ -16,9 +19,7 @@ from infographics import (
     combine_naver_infographics
 )
 
-# =========================================================
-# 🎨 [내장 함수] 카페/SNS용 다크 스카우팅 카드 & 외곽 흰 배경 자동 투명화 엔진
-# =========================================================
+
 def get_role_badge_html_dark(role):
     role_str = str(role).strip() if role else "-"
     if "핵심" in role_str:
@@ -294,9 +295,12 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
                         const visited = new Uint8Array(w * h);
                         const queue = [];
 
+                        // 흰색 + 가짜 체크무늬 연회색 무채색 배경 자동 제거
                         const isWhiteBg = (idx) => {{
                             const p = idx * 4;
-                            return data[p + 3] > 0 && data[p] >= 232 && data[p + 1] >= 232 && data[p + 2] >= 232;
+                            const r = data[p], g = data[p + 1], b = data[p + 2], a = data[p + 3];
+                            const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+                            return a > 0 && minC >= 175 && (maxC - minC) <= 20;
                         }};
 
                         for (let x = 0; x < w; x++) {{
@@ -405,8 +409,9 @@ def render_cafe_image_component(html_content, component_id, height=680, team_nam
     </html>
     """
     components.html(wrapper_html, height=height, scrolling=True)
-
-
+    # =========================================================
+# === [PART 2] 전체 ZIP 엔진 / 사이드바 / 유틸리티 / 퇴장 레이더 ===
+# =========================================================
 def render_cafe_bulk_zip_component(team_html_pairs, component_id, height=85):
     """여러 팀의 다크 카드를 숨겨진 영역에서 렌더링 후 하나의 ZIP 파일로 일괄 다운로드"""
     cards_html = ""
@@ -457,10 +462,15 @@ def render_cafe_bulk_zip_component(team_html_pairs, component_id, height=85):
                         const data = imgData.data;
                         const visited = new Uint8Array(w * h);
                         const queue = [];
+
+                        // 흰색 + 가짜 체크무늬 연회색 무채색 배경 자동 제거
                         const isWhiteBg = (idx) => {{
                             const p = idx * 4;
-                            return data[p+3] > 0 && data[p] >= 232 && data[p+1] >= 232 && data[p+2] >= 232;
+                            const r = data[p], g = data[p + 1], b = data[p + 2], a = data[p + 3];
+                            const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+                            return a > 0 && minC >= 175 && (maxC - minC) <= 20;
                         }};
+
                         for (let x = 0; x < w; x++) {{
                             if (isWhiteBg(x)) {{ visited[x] = 1; queue.push(x); }}
                             let b = (h - 1) * w + x;
@@ -526,9 +536,7 @@ def render_cafe_bulk_zip_component(team_html_pairs, component_id, height=85):
     components.html(wrapper_html, height=height, scrolling=False)
 
 
-# =========================================================
-# ⚙️ 페이지 설정 및 데이터 로딩
-# =========================================================
+# 페이지 설정 및 사이드바
 st.set_page_config(
     page_title="축구 결장자 & 징계 관리 전용 앱",
     page_icon="🚑",
@@ -575,9 +583,7 @@ if not spreadsheet_id:
     st.stop()
 
 
-# =========================================================
-# 🔧 공통 유틸리티 함수
-# =========================================================
+# 공통 유틸리티 함수
 def extract_month_day(date_str):
     if not date_str or not str(date_str).strip():
         return None
@@ -636,9 +642,7 @@ def get_team_injury_data(df, t_col, l_col, team_name, comp_name):
     return sub_df, confirmed, doubt
 
 
-# =========================================================
-# 🚨 1. 퇴장 발생 경기 자동 추적 레이더
-# =========================================================
+# 1. 퇴장 발생 경기 자동 추적 레이더
 lg_col_name = "리그명" if not df_stats_red.empty and "리그명" in df_stats_red.columns else (df_stats_red.columns[1] if not df_stats_red.empty and len(df_stats_red.columns) > 1 else "리그명")
 
 with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 레이더] (놓친 징계 선수 찾기)", expanded=False):
@@ -722,6 +726,9 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
         st.info("💡 '경기내용' 시트에 퇴장 기록 데이터가 없습니다.")
 
 st.markdown("---")
+# =========================================================
+# === [PART 3] 리그 우선 필터 / 매치업·멀티 바구니 / 선수 관리 (CRUD) ===
+# =========================================================
 # 시트 내 팀명 및 리그명 컬럼 자동 인식
 team_col_name = "팀명" if not df_injuries.empty and "팀명" in df_injuries.columns else (df_injuries.columns[2] if not df_injuries.empty and len(df_injuries.columns) > 2 else None)
 league_col_name = "리그명" if not df_injuries.empty and "리그명" in df_injuries.columns else (df_injuries.columns[1] if not df_injuries.empty and len(df_injuries.columns) > 1 else None)
@@ -758,9 +765,7 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
 
-# =========================================================
-# 🎯 1단계: 리그 먼저 선택 → 해당 리그 팀 자동 필터링
-# =========================================================
+# 1단계: 리그 먼저 선택 → 해당 리그 팀 자동 필터링
 base_competitions = [
     "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
     "UCL", "UEL", "UECL",
@@ -843,9 +848,7 @@ else:
     team_options = sorted(league_teams_set)
 
 
-# =========================================================
-# 🧺 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
-# =========================================================
+# 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
 st.markdown("#### 🧺 오늘 작성할 경기 / 팀 작업 바구니")
 work_mode = st.radio(
     "출력 및 작업 방식 선택",
@@ -942,9 +945,7 @@ if not df_injuries.empty and team_col_name and league_col_name:
         if str(x).strip() and str(x).strip() != "nan"
     ]
 
-# =========================================================
-# 🛠️ 선수 관리 영역 (3단 와이드 배치 — 선택한 대상 팀 기준)
-# =========================================================
+# 선수 관리 영역 (3단 와이드 배치)
 col_btn1, col_btn2, col_btn3 = st.columns([1.8, 1.2, 1.0])
 
 with col_btn1:
@@ -1234,7 +1235,7 @@ with col_btn3:
 
 st.markdown("---")
 # =========================================================
-# 📊 작업 바구니 일괄 출력 (매치업 접기/펼치기 + 카페 합본/ZIP 지원)
+# === [PART 4] 블로그/카페 일괄 출력 탭 & 시트 원본 데이터 표 ===
 # =========================================================
 st.subheader(f"📋 [{selected_comp}] 리포트 출력 대기열 — 총 {len(active_teams)}개 팀 ({', '.join(active_teams)})")
 
@@ -1389,9 +1390,7 @@ with tab_cafe:
                     team_name=t_name
                 )
 
-# =========================================================
-# 🔍 하단: 작업 바구니 팀들의 시트 원본 데이터 모아보기
-# =========================================================
+# 하단: 작업 바구니 팀들의 시트 원본 데이터 모아보기
 with st.expander(f"🔍 시트에 저장된 원본 데이터 표 보기 (작업 바구니 {len(active_teams)}개 팀)", expanded=False):
     if not df_injuries.empty and team_col_name:
         basket_df = df_injuries[df_injuries[team_col_name].astype(str).str.strip().isin(active_teams)]
