@@ -117,7 +117,7 @@ def render_clipboard_component(html_content, component_id, height=520, button_la
 
 
 # =========================================================
-# 1️⃣ [탭 1: 네이버 블로그 전용] 순수 텍스트/표 HTML 생성 (이미지 없음)
+# 1️⃣ [탭 1: 네이버 블로그 전용] 순수 텍스트/표 HTML 생성
 # =========================================================
 def generate_naver_injury_infographic(team_name, league_title, confirmed_list, doubt_list):
     html = f"""
@@ -229,7 +229,9 @@ def generate_naver_injury_infographic(team_name, league_title, confirmed_list, d
     </table>
     """
     return html
-    # =========================================================
+
+
+# =========================================================
 # 2️⃣ [탭 2: 카페/SNS 전용] 다크 스카우팅 대시보드 이미지 생성기
 # =========================================================
 def generate_cafe_dark_infographic(team_name, league_title, confirmed_list, doubt_list, logo_src=""):
