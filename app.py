@@ -1245,162 +1245,184 @@ with col_btn3:
 
 st.markdown("---")
 # =========================================================
-# === [PART 4] 블로그/카페 일괄 출력 탭 & 시트 원본 데이터 표 ===
+# === [PART 4] 좌/우 2단 분할 (좌: 선수 관리 / 우: 실시간 인포그래픽) & 원본 표 ===
 # =========================================================
-st.subheader(f"📋 [{selected_comp}] 리포트 출력 대기열 — 총 {len(active_teams)}개 팀 ({', '.join(active_teams)})")
+col_left, col_right = st.columns([1.0, 1.35], gap="large")
 
-tab_blog, tab_cafe = st.tabs([
-    "📝 네이버 블로그용 (매치업 접기 / 일괄 복사 ⭐)",
-    "🎨 카페/SNS용 (매치업 합본 복사 / 전체 ZIP 다운로드 ⭐)"
-])
+# --- 좌측: 상시 열림 선수 관리 패널 ---
+with col_left:
+    st.markdown("### 🛠️ 선수 관리 (상시 열림)")
+    edit_team_candidates = active_teams + [t for t in team_options if t not in active_teams]
+    selected_team = st.selectbox(
+        "작업할 대상 팀 선택",
+        edit_team_candidates,
+        index=0,
+        format_func=lambda t: f"{t} [바구니]" if t in active_teams else t,
+        key="crud_target_team"
+    )
+    render_crud_panel(selected_team)
 
-# --- 탭 1: 네이버 블로그용 ---
-with tab_blog:
-    if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
-        st.caption("각 매치업은 기본으로 접혀 있습니다. 필요한 경기만 펼쳐서 복사하거나, 맨 아래에서 전체 경기를 한 번에 복사하세요.")
-        all_matchup_htmls = []
+# --- 우측: 실시간 인포그래픽 & 경기별 복사 패널 ---
+with col_right:
+    st.markdown(f"### 📋 [{selected_comp}] 실시간 리포트 ({len(active_teams)}개 팀)")
 
-        for m_idx, pair in enumerate(matchup_list):
-            pair_htmls = []
-            pair_total_rows = 0
-            for t_name in pair:
+    tab_blog, tab_cafe = st.tabs([
+        "📝 네이버 블로그용 (매치업 / 일괄 복사)",
+        "🎨 카페/SNS용 (매치업 합본 / 전체 ZIP)"
+    ])
+
+    # --- 탭 1: 네이버 블로그용 ---
+    with tab_blog:
+        if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
+            st.caption("왼쪽에서 작업 중인 팀의 경기가 자동으로 펼쳐집니다. 경기별로 바로 복사하거나 맨 아래에서 전체 복사하세요.")
+            all_matchup_htmls = []
+
+            for m_idx, pair in enumerate(matchup_list):
+                pair_htmls = []
+                pair_total_rows = 0
+                for t_name in pair:
+                    sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
+                    pair_total_rows += len(sub_df)
+                    pair_htmls.append(generate_naver_injury_infographic(t_name, inj_league_title, conf_p, doubt_p))
+
+                combined_pair_html = combine_naver_infographics(pair_htmls)
+                all_matchup_htmls.append(combined_pair_html)
+                match_title = " vs ".join(pair)
+                is_editing_match = selected_team in pair
+
+                with st.expander(f"⚽ 매치업 {m_idx + 1}: [{match_title}] — 결장/의심 총 {pair_total_rows}명", expanded=is_editing_match):
+                    est_height = min(980, max(480, 320 * len(pair) + pair_total_rows * 45))
+                    render_clipboard_component(
+                        combined_pair_html,
+                        f"t5_clip_match_{m_idx}",
+                        height=est_height,
+                        button_label=f"📋 [{match_title}] 홈+원정 표 한 번에 복사 (Ctrl+V)"
+                    )
+
+            if len(all_matchup_htmls) > 1:
+                st.markdown("---")
+                with st.expander(f"🚀 [전체 {len(all_matchup_htmls)}경기] 블로그 표 통째로 한 번에 복사하기", expanded=False):
+                    mega_html = combine_naver_infographics(all_matchup_htmls)
+                    render_clipboard_component(
+                        mega_html,
+                        "t5_clip_match_all",
+                        height=680,
+                        button_label=f"📋 전체 {len(all_matchup_htmls)}경기 ({len(active_teams)}개 팀) 표 통째로 원클릭 복사"
+                    )
+
+        else:
+            st.caption("선택한 여러 팀의 텍스트 표를 한 번에 복사하거나, 아래에서 팀별로 개별 복사할 수 있습니다.")
+            multi_htmls = []
+            total_rows_multi = 0
+            team_html_map = {}
+
+            for t_name in active_teams:
                 sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
-                pair_total_rows += len(sub_df)
-                pair_htmls.append(generate_naver_injury_infographic(t_name, inj_league_title, conf_p, doubt_p))
+                total_rows_multi += len(sub_df)
+                t_html = generate_naver_injury_infographic(t_name, inj_league_title, conf_p, doubt_p)
+                multi_htmls.append(t_html)
+                team_html_map[t_name] = (t_html, len(sub_df))
 
-            combined_pair_html = combine_naver_infographics(pair_htmls)
-            all_matchup_htmls.append(combined_pair_html)
-            match_title = " vs ".join(pair)
+            combined_all_html = combine_naver_infographics(multi_htmls)
+            est_all_height = min(980, max(540, 260 * len(active_teams) + total_rows_multi * 40))
+            render_clipboard_component(
+                combined_all_html,
+                "t5_clip_multi_all",
+                height=est_all_height,
+                button_label=f"📋 선택한 {len(active_teams)}개 팀 ({', '.join(active_teams)}) 표 한 번에 통째로 복사"
+            )
 
-            with st.expander(f"⚽ 매치업 {m_idx + 1}: [{match_title}] — 결장/의심 총 {pair_total_rows}명", expanded=False):
-                est_height = min(980, max(480, 320 * len(pair) + pair_total_rows * 45))
-                render_clipboard_component(
-                    combined_pair_html,
-                    f"t5_clip_match_{m_idx}",
-                    height=est_height,
-                    button_label=f"📋 [{match_title}] 홈+원정 표 한 번에 복사 (클릭 후 Ctrl+V)"
-                )
+            if len(active_teams) > 1:
+                st.markdown("---")
+                for idx_t, t_name in enumerate(active_teams):
+                    t_html, r_cnt = team_html_map[t_name]
+                    with st.expander(f"📌 [{t_name}] 단독 복사 ({r_cnt}명)", expanded=(t_name == selected_team)):
+                        render_clipboard_component(
+                            t_html,
+                            f"t5_clip_single_{idx_t}",
+                            height=max(420, 280 + r_cnt * 45),
+                            button_label=f"📋 [{t_name}] 단독 복사"
+                        )
 
-        if len(all_matchup_htmls) > 1:
-            st.markdown("---")
-            with st.expander(f"🚀 [전체 {len(all_matchup_htmls)}경기] 블로그 표 통째로 한 번에 복사하기", expanded=False):
-                mega_html = combine_naver_infographics(all_matchup_htmls)
-                render_clipboard_component(
-                    mega_html,
-                    "t5_clip_match_all",
-                    height=680,
-                    button_label=f"📋 전체 {len(all_matchup_htmls)}경기 ({len(active_teams)}개 팀) 표 통째로 원클릭 복사"
-                )
+    # --- 탭 2: 카페/SNS용 ---
+    with tab_cafe:
+        st.caption("전체 팀 PNG를 ZIP 파일로 한 번에 받거나, 아래에서 경기/팀별로 원클릭 복사할 수 있습니다.")
 
-    else:
-        st.caption("선택한 여러 팀의 텍스트 표를 한 번에 통째로 복사하거나, 아래에서 팀별로 펼쳐서 개별 복사할 수 있습니다.")
-        multi_htmls = []
-        total_rows_multi = 0
-        team_html_map = {}
+        cafe_html_cache = {}
+        cafe_row_cache = {}
+        cafe_logo_badge_cache = {}
+        all_cafe_pairs = []
 
         for t_name in active_teams:
             sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
-            total_rows_multi += len(sub_df)
-            t_html = generate_naver_injury_infographic(t_name, inj_league_title, conf_p, doubt_p)
-            multi_htmls.append(t_html)
-            team_html_map[t_name] = (t_html, len(sub_df))
+            matched_logo_id = find_team_logo_id(t_name, logo_map)
+            team_logo_base64 = get_logo_base64_src(matched_logo_id) if matched_logo_id else ""
 
-        combined_all_html = combine_naver_infographics(multi_htmls)
-        est_all_height = min(980, max(540, 260 * len(active_teams) + total_rows_multi * 40))
-        render_clipboard_component(
-            combined_all_html,
-            "t5_clip_multi_all",
-            height=est_all_height,
-            button_label=f"📋 선택한 {len(active_teams)}개 팀 ({', '.join(active_teams)}) 표 한 번에 통째로 복사"
-        )
+            t_cafe_html = generate_cafe_dark_infographic(
+                t_name, inj_league_title, conf_p, doubt_p, logo_src=team_logo_base64
+            )
+            cafe_html_cache[t_name] = t_cafe_html
+            cafe_row_cache[t_name] = len(sub_df)
+            cafe_logo_badge_cache[t_name] = "🛡️ 로고 연동" if team_logo_base64 else "⚠️ 로고 미등록"
+            all_cafe_pairs.append((t_name, t_cafe_html))
 
-        if len(active_teams) > 1:
-            st.markdown("---")
-            for idx_t, t_name in enumerate(active_teams):
-                t_html, r_cnt = team_html_map[t_name]
-                with st.expander(f"📌 [{t_name}] 단독 복사 ({r_cnt}명)", expanded=False):
-                    render_clipboard_component(
-                        t_html,
-                        f"t5_clip_single_{idx_t}",
-                        height=max(420, 280 + r_cnt * 45),
-                        button_label=f"📋 [{t_name}] 단독 복사"
-                    )
+        # 1) 전체 팀 PNG ZIP 일괄 다운로드 버튼
+        if len(all_cafe_pairs) > 0:
+            render_cafe_bulk_zip_component(all_cafe_pairs, "t5_cafe_bulk_zip", height=85)
 
-# --- 탭 2: 카페/SNS용 ---
-with tab_cafe:
-    st.caption("전체 팀 PNG를 ZIP 파일로 한 번에 받거나, 아래에서 매치업/팀별로 펼쳐서 원클릭 복사할 수 있습니다.")
+        st.markdown("---")
 
-    cafe_html_cache = {}
-    cafe_row_cache = {}
-    cafe_logo_badge_cache = {}
-    all_cafe_pairs = []
+        # 2) 매치업별 / 팀별 출력
+        if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
+            for m_idx, pair in enumerate(matchup_list):
+                match_title = " vs ".join(pair)
+                pair_rows = sum(cafe_row_cache.get(t, 0) for t in pair)
+                is_editing_match = selected_team in pair
 
-    for t_name in active_teams:
-        sub_df, conf_p, doubt_p = get_team_injury_data(df_injuries, team_col_name, league_col_name, t_name, selected_comp)
-        matched_logo_id = find_team_logo_id(t_name, logo_map)
-        team_logo_base64 = get_logo_base64_src(matched_logo_id) if matched_logo_id else ""
+                with st.expander(f"🎨 매치업 {m_idx + 1}: [{match_title}] 다크 카드 — 총 {pair_rows}명 결장", expanded=is_editing_match):
+                    split_view = st.checkbox("팀별 개별 카드로 따로 보기", value=False, key=f"cafe_split_{m_idx}")
 
-        t_cafe_html = generate_cafe_dark_infographic(
-            t_name, inj_league_title, conf_p, doubt_p, logo_src=team_logo_base64
-        )
-        cafe_html_cache[t_name] = t_cafe_html
-        cafe_row_cache[t_name] = len(sub_df)
-        cafe_logo_badge_cache[t_name] = "🛡️ 로고 연동" if team_logo_base64 else "⚠️ 로고 미등록"
-        all_cafe_pairs.append((t_name, t_cafe_html))
-
-    # 1) 전체 팀 PNG ZIP 일괄 다운로드 버튼
-    if len(all_cafe_pairs) > 0:
-        render_cafe_bulk_zip_component(all_cafe_pairs, "t5_cafe_bulk_zip", height=85)
-
-    st.markdown("---")
-
-    # 2) 매치업별 / 팀별 접기·펼치기 출력
-    if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
-        for m_idx, pair in enumerate(matchup_list):
-            match_title = " vs ".join(pair)
-            pair_rows = sum(cafe_row_cache.get(t, 0) for t in pair)
-
-            with st.expander(f"🎨 매치업 {m_idx + 1}: [{match_title}] 다크 카드 — 총 {pair_rows}명 결장", expanded=False):
-                split_view = st.checkbox("팀별 개별 카드로 따로 보기", value=False, key=f"cafe_split_{m_idx}")
-
-                if not split_view and len(pair) == 2:
-                    combined_dark_html = f"""
-                    <div style="display: flex; flex-direction: column; gap: 18px; background: #0b1120; padding: 6px;">
-                        {cafe_html_cache[pair[0]]}
-                        {cafe_html_cache[pair[1]]}
-                    </div>
-                    """
-                    est_h = min(1350, max(820, 720 + pair_rows * 75))
-                    render_cafe_image_component(
-                        combined_dark_html,
-                        f"t5_clip_cafe_match_{m_idx}",
-                        height=est_h,
-                        team_name=f"{pair[0]}_vs_{pair[1]}"
-                    )
-                else:
-                    for sub_i, t_name in enumerate(pair):
-                        st.markdown(f"**[{t_name}]** ({cafe_row_cache[t_name]}명 · {cafe_logo_badge_cache[t_name]})")
-                        dyn_h = max(580, 380 + cafe_row_cache[t_name] * 75)
+                    if not split_view and len(pair) == 2:
+                        combined_dark_html = f"""
+                        <div style="display: flex; flex-direction: column; gap: 18px; background: #0b1120; padding: 6px;">
+                            {cafe_html_cache[pair[0]]}
+                            {cafe_html_cache[pair[1]]}
+                        </div>
+                        """
+                        est_h = min(1350, max(820, 720 + pair_rows * 75))
                         render_cafe_image_component(
-                            cafe_html_cache[t_name],
-                            f"t5_clip_cafe_ind_{m_idx}_{sub_i}",
-                            height=dyn_h,
-                            team_name=t_name
+                            combined_dark_html,
+                            f"t5_clip_cafe_match_{m_idx}",
+                            height=est_h,
+                            team_name=f"{pair[0]}_vs_{pair[1]}"
                         )
-    else:
-        for idx_c, t_name in enumerate(active_teams):
-            r_cnt = cafe_row_cache[t_name]
-            badge = cafe_logo_badge_cache[t_name]
-            with st.expander(f"🎨 [{t_name}] 다크 스카우팅 카드 ({r_cnt}명 · {badge})", expanded=False):
-                dyn_h = max(580, 380 + r_cnt * 75)
-                render_cafe_image_component(
-                    cafe_html_cache[t_name],
-                    f"t5_clip_cafe_multi_{idx_c}",
-                    height=dyn_h,
-                    team_name=t_name
-                )
+                    else:
+                        for sub_i, t_name in enumerate(pair):
+                            st.markdown(f"**[{t_name}]** ({cafe_row_cache[t_name]}명 · {cafe_logo_badge_cache[t_name]})")
+                            dyn_h = max(580, 380 + cafe_row_cache[t_name] * 75)
+                            render_cafe_image_component(
+                                cafe_html_cache[t_name],
+                                f"t5_clip_cafe_ind_{m_idx}_{sub_i}",
+                                height=dyn_h,
+                                team_name=t_name
+                            )
+        else:
+            for idx_c, t_name in enumerate(active_teams):
+                r_cnt = cafe_row_cache[t_name]
+                badge = cafe_logo_badge_cache[t_name]
+                with st.expander(f"🎨 [{t_name}] 다크 스카우팅 카드 ({r_cnt}명 · {badge})", expanded=(t_name == selected_team)):
+                    dyn_h = max(580, 380 + r_cnt * 75)
+                    render_cafe_image_component(
+                        cafe_html_cache[t_name],
+                        f"t5_clip_cafe_multi_{idx_c}",
+                        height=dyn_h,
+                        team_name=t_name
+                    )
 
-# 하단: 작업 바구니 팀들의 시트 원본 데이터 모아보기
+# =========================================================
+# 🔍 하단: 작업 바구니 팀들의 시트 원본 데이터 모아보기
+# =========================================================
+st.markdown("---")
 with st.expander(f"🔍 시트에 저장된 원본 데이터 표 보기 (작업 바구니 {len(active_teams)}개 팀)", expanded=False):
     if not df_injuries.empty and team_col_name:
         basket_df = df_injuries[df_injuries[team_col_name].astype(str).str.strip().isin(active_teams)]
