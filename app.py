@@ -737,9 +737,8 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
 
 st.markdown("---")
 # =========================================================
-# === [PART 3] 리그 우선 필터 / 매치업·멀티 바구니 / 선수 관리 (CRUD) ===
+# === [PART 3] 리그 우선 필터 / 바구니 / 선수 관리 패널 함수 ===
 # =========================================================
-# 시트 내 팀명 및 리그명 컬럼 자동 인식
 team_col_name = "팀명" if not df_injuries.empty and "팀명" in df_injuries.columns else (df_injuries.columns[2] if not df_injuries.empty and len(df_injuries.columns) > 2 else None)
 league_col_name = "리그명" if not df_injuries.empty and "리그명" in df_injuries.columns else (df_injuries.columns[1] if not df_injuries.empty and len(df_injuries.columns) > 1 else None)
 
@@ -760,7 +759,6 @@ if logo_map:
 all_known_teams.update(["웨스트햄", "리버풀", "맨체스터시티", "아스날", "첼시", "토트넘", "맨체스터유나이티드", "뉴캐슬", "아스톤빌라", "브라이튼"])
 all_team_options = sorted([str(t).strip() for t in all_known_teams if str(t).strip() and str(t).strip() != "nan"])
 
-# 구단 로고 매칭 현황판
 matched_teams = [t for t in all_team_options if find_team_logo_id(t, logo_map)]
 unmatched_teams = [t for t in all_team_options if not find_team_logo_id(t, logo_map)]
 
@@ -774,8 +772,7 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
-
-# 1단계: 리그 먼저 선택 → 해당 리그 팀 자동 필터링
+# 1단계: 리그 먼저 선택
 base_competitions = [
     "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
     "UCL", "UEL", "UECL",
@@ -796,12 +793,7 @@ comp_options.append("전체 보기 (통합)")
 comp_options.append("➕ 직접 입력 (새 대회/리그)")
 
 c_lg1, c_lg2, c_lg3 = st.columns([1.1, 1.3, 1.1])
-selected_comp_raw = c_lg1.selectbox(
-    "1️⃣ 작업할 리그/대회 먼저 선택",
-    comp_options,
-    index=0,
-    help="리그를 먼저 고르면 아래 팀 목록이 해당 리그 소속 팀 위주로 깔끔하게 필터링됩니다."
-)
+selected_comp_raw = c_lg1.selectbox("1️⃣ 작업할 리그/대회 먼저 선택", comp_options, index=0)
 
 if selected_comp_raw == "➕ 직접 입력 (새 대회/리그)":
     custom_comp_input = c_lg1.text_input("새 대회/리그명 입력", placeholder="예: K리그1, 포르투갈리그 등", key="custom_comp_top")
@@ -836,10 +828,8 @@ auto_title_map = {
 }
 default_title_val = auto_title_map.get(selected_comp.upper(), auto_title_map.get(selected_comp, f"{selected_comp} 기록"))
 inj_league_title = c_lg2.text_input("2️⃣ 카드 리포트 기준 표기", value=default_title_val)
+show_all_teams_toggle = c_lg3.checkbox("🌐 타 리그/전체 팀도 목록에 표시", value=False)
 
-show_all_teams_toggle = c_lg3.checkbox("🌐 타 리그/전체 팀도 목록에 표시", value=False, help="체크하면 선택한 리그에 아직 기록이 없는 팀도 모두 선택할 수 있습니다.")
-
-# 선택된 리그에 속한 팀 자동 추출
 league_teams_set = set()
 if selected_comp != "전체 보기 (통합)":
     if not df_injuries.empty and team_col_name and league_col_name:
@@ -852,11 +842,7 @@ if selected_comp != "전체 보기 (통합)":
                 league_teams_set.update(lg_st[col_cand].dropna().astype(str).str.strip().tolist())
 
 league_teams_set = {t for t in league_teams_set if t and t != "nan"}
-if show_all_teams_toggle or not league_teams_set or selected_comp == "전체 보기 (통합)":
-    team_options = all_team_options
-else:
-    team_options = sorted(league_teams_set)
-
+team_options = all_team_options if (show_all_teams_toggle or not league_teams_set or selected_comp == "전체 보기 (통합)") else sorted(league_teams_set)
 
 # 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
 st.markdown("#### 🧺 오늘 작성할 경기 / 팀 작업 바구니")
@@ -875,21 +861,10 @@ matchup_list = []
 
 if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
     m_c1, m_c2, m_c3, m_c4 = st.columns([1.4, 1.4, 0.8, 0.7])
-    pick_home = m_c1.selectbox(
-        "🏠 홈팀 선택",
-        team_options,
-        index=0,
-        format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
-        key="pick_match_home"
-    )
+    pick_home = m_c1.selectbox("🏠 홈팀 선택", team_options, index=0, key="pick_match_home")
     default_away_idx = 1 if len(team_options) > 1 else 0
-    pick_away = m_c2.selectbox(
-        "✈️ 원정팀 선택",
-        team_options,
-        index=default_away_idx,
-        format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
-        key="pick_match_away"
-    )
+    pick_away = m_c2.selectbox("✈️ 원정팀 선택", team_options, index=default_away_idx, key="pick_match_away")
+
     m_c3.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
     if m_c3.button("➕ 매치업 추가", type="primary", use_container_width=True):
         if pick_home == pick_away:
@@ -906,7 +881,6 @@ if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
         st.rerun()
 
     if st.session_state.matchup_queue:
-        st.caption(f"📌 현재 작업 바구니에 담긴 매치업: **총 {len(st.session_state.matchup_queue)}경기** (아래에서 매치업별로 펼쳐서 복사 가능)")
         q_cols = st.columns(min(4, max(1, len(st.session_state.matchup_queue))))
         for idx_m, (mh, ma) in enumerate(st.session_state.matchup_queue):
             with q_cols[idx_m % len(q_cols)]:
@@ -916,51 +890,51 @@ if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
         matchup_list = list(st.session_state.matchup_queue)
     else:
         matchup_list = [(pick_home, pick_away)] if pick_home != pick_away else [(pick_home,)]
-        st.info("💡 위에서 **[➕ 매치업 추가]**를 눌러 여러 경기를 쌓아둘 수 있습니다. (추가 전에는 현재 선택된 1경기가 바로 표시됩니다.)")
 
     for pair in matchup_list:
         for t in pair:
             if t not in active_teams:
                 active_teams.append(t)
-
 else:
     default_multi = team_options[:2] if len(team_options) >= 2 else team_options
     selected_multi_teams = st.multiselect(
-        f"오늘 작업할 [{selected_comp}] 팀들을 한 번에 모두 선택하세요 (선택 순서대로 리포트 생성)",
+        f"오늘 작업할 [{selected_comp}] 팀들을 한 번에 모두 선택하세요",
         options=team_options,
         default=default_multi,
-        format_func=lambda t: f"🛡️ {t}" if find_team_logo_id(t, logo_map) else f"⚪ {t}",
         key=f"multi_teams_{selected_comp}"
     )
     active_teams = selected_multi_teams if selected_multi_teams else [team_options[0]]
 
-# 선수 추가/수정/삭제(CRUD) 대상 팀 선택
-edit_team_candidates = active_teams + [t for t in team_options if t not in active_teams]
-selected_team = st.selectbox(
-    "✏️ 아래 [선수 추가 / 복제 / 수정 / 복귀] 작업을 진행할 대상 팀",
-    edit_team_candidates,
-    index=0,
-    format_func=lambda t: f"⭐ {t} (작업 바구니)" if t in active_teams else f"⚪ {t}",
-    key="crud_target_team"
-)
-
 ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
 
-team_competitions = []
-if not df_injuries.empty and team_col_name and league_col_name:
-    team_rows_crud = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
-    team_competitions = [
-        str(x).strip()
-        for x in team_rows_crud[league_col_name].dropna().unique()
-        if str(x).strip() and str(x).strip() != "nan"
-    ]
 
-# 선수 관리 영역 (3단 와이드 배치)
-col_btn1, col_btn2, col_btn3 = st.columns([1.8, 1.2, 1.0])
+def clean_team_name(name_str):
+    """팀명 저장 시 앞뒤 공백 및 실수로 들어간 특수기호(별표 등) 자동 제거"""
+    cleaned = re.sub(r"[⭐★☆🛡️⚪]", "", str(name_str))
+    return cleaned.strip()
 
-with col_btn1:
-    with st.expander(f"➕ [{selected_team}] 결장 선수 추가 (넓은 입력창)", expanded=False):
-        f_s1, f_s2, f_s3 = st.columns([0.8, 1.2, 1.2])
+
+def render_crud_panel(target_team):
+    """좌측 고정 선수 관리 패널 (리런되어도 절대 접히지 않음)"""
+    team_competitions = []
+    if not df_injuries.empty and team_col_name and league_col_name:
+        team_rows_crud = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()]
+        team_competitions = [
+            str(x).strip()
+            for x in team_rows_crud[league_col_name].dropna().unique()
+            if str(x).strip() and str(x).strip() != "nan"
+        ]
+
+    crud_mode = st.radio(
+        "작업 메뉴 선택",
+        ["➕ 선수 추가", "✏️ 정보 수정", "🗑️ 복귀(삭제)", "⚡ 타대회 복제"],
+        horizontal=True,
+        key="crud_active_mode",
+        label_visibility="collapsed"
+    )
+
+    if crud_mode == "➕ 선수 추가":
+        f_s1, f_s2 = st.columns([0.8, 1.4])
         add_season = f_s1.text_input("시즌", value="25-26", key="add_inj_season")
 
         add_comp_list = [c for c in comp_options if c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]]
@@ -970,31 +944,28 @@ with col_btn1:
 
         default_add_idx = add_comp_list.index(selected_comp) if selected_comp in add_comp_list else 0
         sel_add_league = f_s2.selectbox("대회/리그 선택", add_comp_list, index=default_add_idx, key="add_inj_league_sel")
+        add_league = f_s2.text_input("새 대회명 입력", placeholder="예: 에레디비지에", key="add_inj_league_custom") if sel_add_league == "➕ 직접 입력" else sel_add_league
 
-        if sel_add_league == "➕ 직접 입력":
-            add_league = f_s2.text_input("새 대회명 직접 입력", placeholder="예: 에레디비지에, 챔피언십", key="add_inj_league_custom")
-        else:
-            add_league = sel_add_league
+        add_team = st.text_input("팀명 (자동 정제됨)", value=target_team, key=f"add_inj_team_{target_team}")
 
-        add_team = f_s3.text_input("팀명", value=selected_team, key="add_inj_team")
-
-        f1, f2, f3 = st.columns([1.4, 1.4, 0.7])
-        p_name_en = f1.text_input("선수 영문명", placeholder="예: Lucas Paquetá", key="p_name_en")
-        p_name_kr = f2.text_input("선수 한글명", placeholder="예: 루카스 파케타", key="p_name_kr")
+        f1, f2, f3 = st.columns([1.2, 1.2, 0.8])
+        p_name_en = f1.text_input("선수 영문명", placeholder="Lucas Paquetá", key="p_name_en")
+        p_name_kr = f2.text_input("선수 한글명", placeholder="루카스 파케타", key="p_name_kr")
         p_pos = f3.selectbox("포지션", ["FW", "MF", "DF", "GK"], key="p_pos")
 
         f4, f5, f6, f7 = st.columns(4)
-        p_start = f4.number_input("선발 출전", min_value=0, value=0, key="p_start")
-        p_sub = f5.number_input("교체 출전", min_value=0, value=0, key="p_sub")
+        p_start = f4.number_input("선발", min_value=0, value=0, key="p_start")
+        p_sub = f5.number_input("교체", min_value=0, value=0, key="p_sub")
         p_goals = f6.number_input("골", min_value=0, value=0, key="p_goals")
         p_assists = f7.number_input("도움", min_value=0, value=0, key="p_assists")
 
-        f8, f9, f10 = st.columns([1, 1, 1.5])
+        f8, f9 = st.columns(2)
         p_role = f8.selectbox("팀 내 역할", ROLE_OPTIONS, index=0, key="p_role")
         p_reason = f9.selectbox("결장 사유", ["부상", "결장의심", "징계/퇴장", "기타"], key="p_reason")
-        p_note = f10.text_input("특이사항", value="-", placeholder="예: 복귀 예정 10월", key="p_note")
+        p_note = st.text_input("특이사항", value="-", placeholder="예: 복귀 예정 10월", key="p_note")
 
         if st.button("💾 구글 시트에 저장", type="primary", use_container_width=True):
+            safe_team = clean_team_name(add_team)
             if not add_league.strip():
                 st.warning("대회/리그명을 입력해 주세요.")
             elif p_name_en.strip() or p_name_kr.strip():
@@ -1004,31 +975,153 @@ with col_btn1:
                         spreadsheet = client.open_by_key(spreadsheet_id)
                         ws_inj = spreadsheet.worksheet(injury_sheet_name)
                         new_row = [
-                            add_season.strip(), add_league.strip(), add_team.strip(),
+                            add_season.strip(), add_league.strip(), safe_team,
                             p_name_en.strip(), p_name_kr.strip(),
                             p_pos, p_start, p_sub, p_goals, p_assists,
-                            p_role,
-                            p_reason,
-                            p_note.strip() if p_note.strip() else "-"
+                            p_role, p_reason, p_note.strip() if p_note.strip() else "-"
                         ]
                         ws_inj.append_row(new_row, value_input_option="USER_ENTERED")
                         time.sleep(0.3)
                         st.cache_data.clear()
-                        st.success(f"🎉 [{add_team} - {add_league}] {p_name_kr or p_name_en} 선수가 저장되었습니다!")
+                        st.success(f"🎉 [{safe_team}] {p_name_kr or p_name_en} 저장 완료!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"저장 실패: {e}")
                 else:
-                    st.warning("구글 시트 클라이언트 연결 실패. Secrets 설정을 확인하세요.")
+                    st.warning("구글 시트 연결 실패.")
             else:
                 st.warning("선수 이름을 입력해 주세요.")
 
-with col_btn2:
-    with st.expander(f"⚡ [{selected_team}] 타 대회용 명단 복제", expanded=False):
-        st.caption("다친 선수는 동일한데 챔스/유로파/컵대회 스탯만 다르게 써야 할 때, 기존 대회 명단을 새 대회용으로 1초 만에 복사합니다.")
+    elif crud_mode == "✏️ 정보 수정":
+        if not df_injuries.empty and team_col_name:
+            filtered_df_edit = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()]
+            if selected_comp != "전체 보기 (통합)" and league_col_name:
+                filtered_df_edit = filtered_df_edit[filtered_df_edit[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
+
+            if not filtered_df_edit.empty:
+                edit_player_ids = []
+                edit_player_labels = {}
+                for idx, row in filtered_df_edit.iterrows():
+                    lg_tag = row.get(league_col_name, "") if league_col_name else ""
+                    kr = row.get("선수한글명", row.get(df_injuries.columns[4], ""))
+                    en = row.get("선수영문명", row.get(df_injuries.columns[3], ""))
+                    edit_player_ids.append(idx)
+                    edit_player_labels[idx] = f"[{lg_tag}] {kr} ({en})" if kr and en else f"[{lg_tag}] {kr or en}"
+
+                if "edit_selected_idx" not in st.session_state or st.session_state.edit_selected_idx not in edit_player_ids:
+                    st.session_state.edit_selected_idx = edit_player_ids[0]
+
+                sel_idx = st.selectbox("수정할 선수 선택", edit_player_ids, format_func=lambda x: edit_player_labels[x], key="edit_selected_idx")
+                target_row_data = filtered_df_edit.loc[sel_idx]
+
+                e_col1, e_col2 = st.columns(2)
+                curr_lg_val = str(target_row_data.get(league_col_name, "PL")).strip() if league_col_name else "PL"
+                edit_comp_options = [c for c in comp_options if c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]]
+                if curr_lg_val not in edit_comp_options:
+                    edit_comp_options.insert(0, curr_lg_val)
+                edit_comp_options.append("➕ 직접 입력")
+
+                sel_edit_lg = e_col1.selectbox("대회/리그명", edit_comp_options, index=edit_comp_options.index(curr_lg_val), key=f"edit_lg_sel_{sel_idx}")
+                e_league = e_col1.text_input("새 대회명", value=curr_lg_val, key=f"edit_lg_custom_{sel_idx}") if sel_edit_lg == "➕ 직접 입력" else sel_edit_lg
+
+                pos_list = ["FW", "MF", "DF", "GK"]
+                curr_pos = str(target_row_data.get("포지션", target_row_data.get(df_injuries.columns[5], "MF")))
+                e_pos = e_col2.selectbox("포지션", pos_list, index=pos_list.index(curr_pos) if curr_pos in pos_list else 1, key=f"edit_pos_{sel_idx}")
+
+                e_name1, e_name2 = st.columns(2)
+                e_kr = e_name1.text_input("한글명", value=str(target_row_data.get("선수한글명", target_row_data.get(df_injuries.columns[4], ""))), key=f"edit_kr_{sel_idx}")
+                e_en = e_name2.text_input("영문명", value=str(target_row_data.get("선수영문명", target_row_data.get(df_injuries.columns[3], ""))), key=f"edit_en_{sel_idx}")
+
+                e1, e2, e3, e4 = st.columns(4)
+                e_start = e1.number_input("선발", min_value=0, value=int(target_row_data.get("선발", target_row_data.get(df_injuries.columns[6], 0)) or 0), key=f"edit_start_{sel_idx}")
+                e_sub = e2.number_input("교체", min_value=0, value=int(target_row_data.get("교체", target_row_data.get(df_injuries.columns[7], 0)) or 0), key=f"edit_sub_{sel_idx}")
+                e_goals = e3.number_input("골", min_value=0, value=int(target_row_data.get("골", target_row_data.get(df_injuries.columns[8], 0)) or 0), key=f"edit_goals_{sel_idx}")
+                e_assists = e4.number_input("도움", min_value=0, value=int(target_row_data.get("도움", target_row_data.get(df_injuries.columns[9], 0)) or 0), key=f"edit_assists_{sel_idx}")
+
+                curr_role = str(target_row_data.get("역할", target_row_data.get(df_injuries.columns[10], "주전"))).strip()
+                dynamic_role_options = ROLE_OPTIONS if curr_role in ROLE_OPTIONS else [curr_role] + ROLE_OPTIONS
+
+                er_col1, er_col2 = st.columns(2)
+                e_role = er_col1.selectbox("역할", dynamic_role_options, index=dynamic_role_options.index(curr_role), key=f"edit_role_{sel_idx}")
+                reason_list = ["부상", "결장의심", "징계/퇴장", "기타"]
+                curr_reason = str(target_row_data.get("결장사유", target_row_data.get("사유", target_row_data.get(df_injuries.columns[11], "부상"))))
+                e_reason = er_col2.selectbox("결장 사유", reason_list, index=reason_list.index(curr_reason) if curr_reason in reason_list else 0, key=f"edit_reason_{sel_idx}")
+                e_note = st.text_input("특이사항", value=str(target_row_data.get("특이사항", target_row_data.get(df_injuries.columns[12], "-"))), key=f"edit_note_{sel_idx}")
+
+                if st.button("🔄 정보 갱신하기", type="primary", use_container_width=True):
+                    client = get_gspread_client()
+                    if client:
+                        try:
+                            spreadsheet = client.open_by_key(spreadsheet_id)
+                            ws_inj = spreadsheet.worksheet(injury_sheet_name)
+                            updated_row_values = [
+                                str(target_row_data.get("시즌", "25-26")),
+                                e_league.strip(),
+                                clean_team_name(target_team),
+                                e_en.strip(), e_kr.strip(),
+                                e_pos, e_start, e_sub, e_goals, e_assists,
+                                e_role, e_reason, e_note.strip() if e_note.strip() else "-"
+                            ]
+                            ws_inj.update(f"A{sel_idx + 2}:M{sel_idx + 2}", [updated_row_values], value_input_option="USER_ENTERED")
+                            time.sleep(0.3)
+                            st.cache_data.clear()
+                            st.success(f"🎉 [{e_kr or e_en}] 수정 완료!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"수정 실패: {e}")
+            else:
+                st.info(f"[{target_team} - {selected_comp}]에 수정할 선수가 없습니다.")
+
+    elif crud_mode == "🗑️ 복귀(삭제)":
+        if not df_injuries.empty and team_col_name:
+            filtered_df_rm = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()]
+            if selected_comp != "전체 보기 (통합)" and league_col_name:
+                filtered_df_rm = filtered_df_rm[filtered_df_rm[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
+
+            if not filtered_df_rm.empty:
+                player_options = []
+                for idx, row in filtered_df_rm.iterrows():
+                    lg_tag = row.get(league_col_name, "") if league_col_name else ""
+                    kr = row.get("선수한글명", "")
+                    en = row.get("선수영문명", "")
+                    name_display = f"[{lg_tag}] {kr} ({en})" if kr and en else f"[{lg_tag}] {kr or en}"
+                    player_options.append((idx, name_display, kr, en))
+
+                sel_player_to_remove = st.selectbox("복귀한 선수 선택", player_options, format_func=lambda x: x[1], key="sel_remove_player")
+                del_all_comps = st.checkbox("모든 대회(리그+챔스 등)에서 한 번에 복귀(삭제)", value=True)
+
+                if st.button("🚀 복귀 완료 (삭제)", type="primary", use_container_width=True):
+                    client = get_gspread_client()
+                    if client:
+                        with st.spinner("삭제 중..."):
+                            try:
+                                spreadsheet = client.open_by_key(spreadsheet_id)
+                                ws_inj = spreadsheet.worksheet(injury_sheet_name)
+                                if del_all_comps:
+                                    target_kr, target_en = sel_player_to_remove[2], sel_player_to_remove[3]
+                                    team_all_rows = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()]
+                                    rows_to_del = []
+                                    for r_idx, r_val in team_all_rows.iterrows():
+                                        r_kr = str(r_val.get("선수한글명", "")).strip()
+                                        r_en = str(r_val.get("선수영문명", "")).strip()
+                                        if (target_kr and r_kr == target_kr) or (target_en and r_en == target_en):
+                                            rows_to_del.append(r_idx + 2)
+                                    for sheet_row in sorted(rows_to_del, reverse=True):
+                                        ws_inj.delete_rows(sheet_row)
+                                else:
+                                    ws_inj.delete_rows(sel_player_to_remove[0] + 2)
+                                time.sleep(0.3)
+                                st.cache_data.clear()
+                                st.success(f"🎉 [{sel_player_to_remove[1]}] 복귀 처리 완료!")
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"삭제 실패: {e}")
+            else:
+                st.info(f"[{target_team} - {selected_comp}]에 등록된 선수가 없습니다.")
+
+    elif crud_mode == "⚡ 타대회 복제":
         if not df_injuries.empty and team_col_name and league_col_name and team_competitions:
             src_comp = st.selectbox("가져올 원본 대회", team_competitions, key="clone_src_comp")
-
             clone_target_list = ["UCL", "UEL", "UECL", "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에", "컵대회"]
             for c in comp_options:
                 if c not in clone_target_list and c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]:
@@ -1036,21 +1129,15 @@ with col_btn2:
             clone_target_list.append("➕ 직접 입력")
 
             dst_comp_sel = st.selectbox("생성할 대상 대회", clone_target_list, key="clone_dst_comp")
-            if dst_comp_sel == "➕ 직접 입력":
-                dst_comp = st.text_input("대상 대회명 직접 입력", value="FA컵", key="clone_dst_custom")
-            else:
-                dst_comp = dst_comp_sel
-
+            dst_comp = st.text_input("대상 대회명 입력", value="FA컵", key="clone_dst_custom") if dst_comp_sel == "➕ 직접 입력" else dst_comp_sel
             reset_stats = st.checkbox("출전/골/도움 스탯 0으로 초기화해서 복사", value=True)
 
             if st.button("🚀 명단 일괄 복제하기", type="primary", use_container_width=True):
-                if not dst_comp.strip():
-                    st.warning("대상 대회명을 입력해 주세요.")
-                elif src_comp == dst_comp.strip():
-                    st.warning("원본 대회와 대상 대회가 같습니다.")
+                if not dst_comp.strip() or src_comp == dst_comp.strip():
+                    st.warning("대상 대회를 올바르게 선택해 주세요.")
                 else:
                     src_rows = df_injuries[
-                        (df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()) &
+                        (df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()) &
                         (df_injuries[league_col_name].astype(str).str.strip() == str(src_comp).strip())
                     ]
                     if not src_rows.empty:
@@ -1064,7 +1151,7 @@ with col_btn2:
                                     new_rows_to_append.append([
                                         str(r.get("시즌", "25-26")),
                                         dst_comp.strip(),
-                                        str(selected_team),
+                                        clean_team_name(target_team),
                                         str(r.get("선수영문명", r.get(df_injuries.columns[3], ""))),
                                         str(r.get("선수한글명", r.get(df_injuries.columns[4], ""))),
                                         str(r.get("포지션", r.get(df_injuries.columns[5], "MF"))),
@@ -1079,169 +1166,12 @@ with col_btn2:
                                 ws_inj.append_rows(new_rows_to_append, value_input_option="USER_ENTERED")
                                 time.sleep(0.3)
                                 st.cache_data.clear()
-                                st.success(f"🎉 [{src_comp}] 명단 {len(new_rows_to_append)}명이 [{dst_comp}] 대회용으로 복제되었습니다!")
+                                st.success(f"🎉 {len(new_rows_to_append)}명 복제 완료!")
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"복제 실패: {e}")
         else:
-            st.info(f"[{selected_team}]에 먼저 기본 대회 결장자를 1명 이상 등록해 주세요.")
-
-    with st.expander(f"✏️ [{selected_team}] 선수 정보/스탯 수정", expanded=False):
-        if not df_injuries.empty and team_col_name:
-            filtered_df_edit = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
-            if selected_comp != "전체 보기 (통합)" and league_col_name:
-                filtered_df_edit = filtered_df_edit[filtered_df_edit[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
-
-            if not filtered_df_edit.empty:
-                edit_player_ids = []
-                edit_player_labels = {}
-                for idx, row in filtered_df_edit.iterrows():
-                    lg_tag = row.get(league_col_name, "") if league_col_name else ""
-                    kr = row.get("선수한글명", row.get(df_injuries.columns[4], ""))
-                    en = row.get("선수영문명", row.get(df_injuries.columns[3], ""))
-                    disp_name = f"[{lg_tag}] {kr} ({en})" if kr and en else f"[{lg_tag}] {kr or en}"
-                    edit_player_ids.append(idx)
-                    edit_player_labels[idx] = disp_name
-
-                if "edit_selected_idx" not in st.session_state or st.session_state.edit_selected_idx not in edit_player_ids:
-                    st.session_state.edit_selected_idx = edit_player_ids[0]
-
-                sel_idx = st.selectbox(
-                    "수정할 선수 선택",
-                    edit_player_ids,
-                    format_func=lambda x: edit_player_labels[x],
-                    key="edit_selected_idx"
-                )
-
-                target_row_data = filtered_df_edit.loc[sel_idx]
-
-                e_col1, e_col2 = st.columns(2)
-                curr_lg_val = str(target_row_data.get(league_col_name, "PL")).strip() if league_col_name else "PL"
-                edit_comp_options = [c for c in comp_options if c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]]
-                if curr_lg_val not in edit_comp_options:
-                    edit_comp_options.insert(0, curr_lg_val)
-                edit_comp_options.append("➕ 직접 입력")
-
-                sel_edit_lg = e_col1.selectbox("대회/리그명 수정", edit_comp_options, index=edit_comp_options.index(curr_lg_val), key=f"edit_lg_sel_{sel_idx}")
-                if sel_edit_lg == "➕ 직접 입력":
-                    e_league = e_col1.text_input("새 대회명 입력", value=curr_lg_val, key=f"edit_lg_custom_{sel_idx}")
-                else:
-                    e_league = sel_edit_lg
-
-                pos_list = ["FW", "MF", "DF", "GK"]
-                curr_pos = str(target_row_data.get("포지션", target_row_data.get(df_injuries.columns[5], "MF")))
-                pos_idx = pos_list.index(curr_pos) if curr_pos in pos_list else 1
-                e_pos = e_col2.selectbox("포지션 수정", pos_list, index=pos_idx, key=f"edit_pos_{sel_idx}")
-
-                e_name1, e_name2 = st.columns(2)
-                e_kr = e_name1.text_input("선수 한글명 수정", value=str(target_row_data.get("선수한글명", target_row_data.get(df_injuries.columns[4], ""))), key=f"edit_kr_{sel_idx}")
-                e_en = e_name2.text_input("선수 영문명 수정", value=str(target_row_data.get("선수영문명", target_row_data.get(df_injuries.columns[3], ""))), key=f"edit_en_{sel_idx}")
-
-                e1, e2, e3, e4 = st.columns(4)
-                e_start = e1.number_input("선발", min_value=0, value=int(target_row_data.get("선발", target_row_data.get(df_injuries.columns[6], 0)) or 0), key=f"edit_start_{sel_idx}")
-                e_sub = e2.number_input("교체", min_value=0, value=int(target_row_data.get("교체", target_row_data.get(df_injuries.columns[7], 0)) or 0), key=f"edit_sub_{sel_idx}")
-                e_goals = e3.number_input("골", min_value=0, value=int(target_row_data.get("골", target_row_data.get(df_injuries.columns[8], 0)) or 0), key=f"edit_goals_{sel_idx}")
-                e_assists = e4.number_input("도움", min_value=0, value=int(target_row_data.get("도움", target_row_data.get(df_injuries.columns[9], 0)) or 0), key=f"edit_assists_{sel_idx}")
-
-                curr_role = str(target_row_data.get("역할", target_row_data.get(df_injuries.columns[10], "주전"))).strip()
-                dynamic_role_options = ROLE_OPTIONS if curr_role in ROLE_OPTIONS else [curr_role] + ROLE_OPTIONS
-
-                er_col1, er_col2 = st.columns(2)
-                e_role = er_col1.selectbox("팀 내 역할 수정", dynamic_role_options, index=dynamic_role_options.index(curr_role), key=f"edit_role_{sel_idx}")
-
-                reason_list = ["부상", "결장의심", "징계/퇴장", "기타"]
-                curr_reason = str(target_row_data.get("결장사유", target_row_data.get("사유", target_row_data.get(df_injuries.columns[11], "부상"))))
-                reason_idx = reason_list.index(curr_reason) if curr_reason in reason_list else 0
-                e_reason = er_col2.selectbox("결장 사유 수정", reason_list, index=reason_idx, key=f"edit_reason_{sel_idx}")
-
-                e_note = st.text_input("특이사항 수정", value=str(target_row_data.get("특이사항", target_row_data.get(df_injuries.columns[12], "-"))), key=f"edit_note_{sel_idx}")
-
-                if st.button("🔄 정보 갱신하기", type="primary", use_container_width=True):
-                    client = get_gspread_client()
-                    if client:
-                        try:
-                            spreadsheet = client.open_by_key(spreadsheet_id)
-                            ws_inj = spreadsheet.worksheet(injury_sheet_name)
-
-                            updated_row_values = [
-                                str(target_row_data.get("시즌", "25-26")),
-                                e_league.strip(),
-                                str(selected_team),
-                                e_en.strip(),
-                                e_kr.strip(),
-                                e_pos,
-                                e_start,
-                                e_sub,
-                                e_goals,
-                                e_assists,
-                                e_role,
-                                e_reason,
-                                e_note.strip() if e_note.strip() else "-"
-                            ]
-                            ws_inj.update(f"A{sel_idx + 2}:M{sel_idx + 2}", [updated_row_values], value_input_option="USER_ENTERED")
-                            time.sleep(0.3)
-                            st.cache_data.clear()
-                            st.success(f"🎉 [{e_kr or e_en}] 선수의 정보가 수정되었습니다!")
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"수정 실패: {e}")
-            else:
-                st.info(f"현재 [{selected_team} - {selected_comp}]에 수정할 선수가 없습니다.")
-        else:
-            st.info("시트에 등록된 선수 데이터가 없습니다.")
-
-with col_btn3:
-    with st.expander(f"🗑️ [{selected_team}] 복귀 선수 제외", expanded=False):
-        if not df_injuries.empty and team_col_name:
-            filtered_df_rm = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
-            if selected_comp != "전체 보기 (통합)" and league_col_name:
-                filtered_df_rm = filtered_df_rm[filtered_df_rm[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
-
-            if not filtered_df_rm.empty:
-                player_options = []
-                for idx, row in filtered_df_rm.iterrows():
-                    lg_tag = row.get(league_col_name, "") if league_col_name else ""
-                    kr = row.get("선수한글명", "")
-                    en = row.get("선수영문명", "")
-                    name_display = f"[{lg_tag}] {kr} ({en})" if kr and en else f"[{lg_tag}] {kr or en}"
-                    player_options.append((idx, name_display, kr, en))
-
-                sel_player_to_remove = st.selectbox("복귀한 선수 선택", player_options, format_func=lambda x: x[1], key="sel_remove_player")
-                del_all_comps = st.checkbox("이 선수를 모든 대회(리그+챔스 등)에서 한 번에 복귀(삭제) 처리", value=True)
-
-                if st.button("🚀 복귀 완료 (삭제)", type="secondary", use_container_width=True):
-                    client = get_gspread_client()
-                    if client:
-                        with st.spinner("삭제 중..."):
-                            try:
-                                spreadsheet = client.open_by_key(spreadsheet_id)
-                                ws_inj = spreadsheet.worksheet(injury_sheet_name)
-
-                                if del_all_comps:
-                                    target_kr, target_en = sel_player_to_remove[2], sel_player_to_remove[3]
-                                    team_all_rows = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(selected_team).strip()]
-                                    rows_to_del = []
-                                    for r_idx, r_val in team_all_rows.iterrows():
-                                        r_kr = str(r_val.get("선수한글명", "")).strip()
-                                        r_en = str(r_val.get("선수영문명", "")).strip()
-                                        if (target_kr and r_kr == target_kr) or (target_en and r_en == target_en):
-                                            rows_to_del.append(r_idx + 2)
-                                    for sheet_row in sorted(rows_to_del, reverse=True):
-                                        ws_inj.delete_rows(sheet_row)
-                                else:
-                                    target_row_index = sel_player_to_remove[0] + 2
-                                    ws_inj.delete_rows(target_row_index)
-
-                                time.sleep(0.3)
-                                st.cache_data.clear()
-                                st.success(f"🎉 [{sel_player_to_remove[1]}] 선수가 제외되었습니다!")
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"삭제 실패: {e}")
-            else:
-                st.info(f"현재 [{selected_team} - {selected_comp}]에 등록된 선수가 없습니다.")
-        else:
-            st.info("시트에 등록된 데이터가 없습니다.")
+            st.info(f"[{target_team}]에 먼저 기본 대회 결장자를 1명 이상 등록해 주세요.")
 
 st.markdown("---")
 # =========================================================
