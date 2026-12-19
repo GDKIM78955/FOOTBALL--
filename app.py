@@ -941,6 +941,13 @@ def clean_team_name(name_str):
     return cleaned.strip()
 
 
+def safe_int(val):
+    try:
+        return int(float(str(val).strip() or 0))
+    except Exception:
+        return 0
+
+
 def calculate_player_role(start_cnt, sub_cnt, total_rounds, is_u21=False):
     """진행 라운드 대비 선발/출전 비율로 선수 등급 자동 계산"""
     r = max(1, int(total_rounds))
@@ -988,13 +995,13 @@ def render_crud_panel(target_team):
 
     crud_mode = st.radio(
         "작업 메뉴 선택",
-        ["➕ 선수 추가", "✏️ 정보 수정", "🗑️ 복귀(삭제)", "⚡ 타대회 복제"],
+        ["➕ 추가", "✏️ 수정", "🗑️ 복귀", "⚡ 복제", "🔄 등급갱신"],
         horizontal=True,
         key="crud_active_mode",
         label_visibility="collapsed"
     )
 
-    if crud_mode == "➕ 선수 추가":
+    if crud_mode == "➕ 추가":
         f_s1, f_s2 = st.columns([0.8, 1.4])
 
         def _sync_season():
@@ -1069,7 +1076,6 @@ def render_crud_panel(target_team):
                         ws_inj.append_row(new_row, value_input_option="USER_ENTERED")
                         time.sleep(0.3)
                         st.cache_data.clear()
-                        # 저장 후 시즌은 유지하고, 선수 이름/스탯/특이사항만 깔끔하게 리셋
                         for reset_k in ["p_name_en", "p_name_kr", "p_start", "p_sub", "p_goals", "p_assists", "p_note"]:
                             st.session_state.pop(reset_k, None)
                         st.success(f"🎉 [{safe_team}] {p_name_kr or p_name_en} 저장 완료!")
@@ -1083,7 +1089,7 @@ def render_crud_panel(target_team):
 
         render_role_criteria_box()
 
-    elif crud_mode == "✏️ 정보 수정":
+    elif crud_mode == "✏️ 수정":
         if not df_injuries.empty and team_col_name:
             filtered_df_edit = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()]
             if selected_comp != "전체 보기 (통합)" and league_col_name:
@@ -1124,12 +1130,11 @@ def render_crud_panel(target_team):
                 e_en = e_name2.text_input("영문명", value=str(target_row_data.get("선수영문명", target_row_data.get(df_injuries.columns[3], ""))), key=f"edit_en_{sel_idx}")
 
                 e1, e2, e3, e4 = st.columns(4)
-                e_start = e1.number_input("선발", min_value=0, value=int(target_row_data.get("선발", target_row_data.get(df_injuries.columns[6], 0)) or 0), key=f"edit_start_{sel_idx}")
-                e_sub = e2.number_input("교체", min_value=0, value=int(target_row_data.get("교체", target_row_data.get(df_injuries.columns[7], 0)) or 0), key=f"edit_sub_{sel_idx}")
-                e_goals = e3.number_input("골", min_value=0, value=int(target_row_data.get("골", target_row_data.get(df_injuries.columns[8], 0)) or 0), key=f"edit_goals_{sel_idx}")
-                e_assists = e4.number_input("도움", min_value=0, value=int(target_row_data.get("도움", target_row_data.get(df_injuries.columns[9], 0)) or 0), key=f"edit_assists_{sel_idx}")
+                e_start = e1.number_input("선발", min_value=0, value=safe_int(target_row_data.get("선발", target_row_data.get(df_injuries.columns[6], 0))), key=f"edit_start_{sel_idx}")
+                e_sub = e2.number_input("교체", min_value=0, value=safe_int(target_row_data.get("교체", target_row_data.get(df_injuries.columns[7], 0))), key=f"edit_sub_{sel_idx}")
+                e_goals = e3.number_input("골", min_value=0, value=safe_int(target_row_data.get("골", target_row_data.get(df_injuries.columns[8], 0))), key=f"edit_goals_{sel_idx}")
+                e_assists = e4.number_input("도움", min_value=0, value=safe_int(target_row_data.get("도움", target_row_data.get(df_injuries.columns[9], 0))), key=f"edit_assists_{sel_idx}")
 
-                # 수정 화면에서도 실시간 등급 계산 안내 표시
                 eu1, eu2 = st.columns([1.1, 1.1])
                 edit_auto_role = eu1.checkbox("⚡ 추천 등급으로 자동 변경", value=False, key=f"edit_auto_role_{sel_idx}")
                 is_u21_edit = eu2.checkbox("🌱 21세 이하 (백업→유망주)", value=False, key=f"edit_u21_{sel_idx}")
@@ -1176,7 +1181,7 @@ def render_crud_panel(target_team):
             else:
                 st.info(f"[{target_team} - {selected_comp}]에 수정할 선수가 없습니다.")
 
-    elif crud_mode == "🗑️ 복귀(삭제)":
+    elif crud_mode == "🗑️ 복귀":
         if not df_injuries.empty and team_col_name:
             filtered_df_rm = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(target_team).strip()]
             if selected_comp != "전체 보기 (통합)" and league_col_name:
@@ -1223,7 +1228,7 @@ def render_crud_panel(target_team):
             else:
                 st.info(f"[{target_team} - {selected_comp}]에 등록된 선수가 없습니다.")
 
-    elif crud_mode == "⚡ 타대회 복제":
+    elif crud_mode == "⚡ 복제":
         if not df_injuries.empty and team_col_name and league_col_name and team_competitions:
             src_comp = st.selectbox("가져올 원본 대회", team_competitions, key="clone_src_comp")
             clone_target_list = ["UCL", "UEL", "UECL", "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에", "컵대회"]
@@ -1259,10 +1264,10 @@ def render_crud_panel(target_team):
                                         str(r.get("선수영문명", r.get(df_injuries.columns[3], ""))),
                                         str(r.get("선수한글명", r.get(df_injuries.columns[4], ""))),
                                         str(r.get("포지션", r.get(df_injuries.columns[5], "MF"))),
-                                        0 if reset_stats else int(r.get("선발", 0) or 0),
-                                        0 if reset_stats else int(r.get("교체", 0) or 0),
-                                        0 if reset_stats else int(r.get("골", 0) or 0),
-                                        0 if reset_stats else int(r.get("도움", 0) or 0),
+                                        0 if reset_stats else safe_int(r.get("선발", 0)),
+                                        0 if reset_stats else safe_int(r.get("교체", 0)),
+                                        0 if reset_stats else safe_int(r.get("골", 0)),
+                                        0 if reset_stats else safe_int(r.get("도움", 0)),
                                         str(r.get("역할", r.get(df_injuries.columns[10], "주전"))),
                                         str(r.get("결장사유", r.get("사유", r.get(df_injuries.columns[11], "부상")))),
                                         str(r.get("특이사항", r.get(df_injuries.columns[12], "-")))
@@ -1276,6 +1281,80 @@ def render_crud_panel(target_team):
                                 st.error(f"복제 실패: {e}")
         else:
             st.info(f"[{target_team}]에 먼저 기본 대회 결장자를 1명 이상 등록해 주세요.")
+
+    elif crud_mode == "🔄 등급갱신":
+        st.caption(f"현재 설정된 **[{selected_comp}] {current_round}라운드** 기준으로 기존 선수의 역할을 한 번에 자동 갱신합니다.")
+        if not df_injuries.empty and team_col_name:
+            scope_choice = st.radio(
+                "적용 범위 선택",
+                [f"현재 팀만 ({target_team})", f"작업 바구니 ({len(active_teams)}개 팀)", f"현재 리그 전체 ({selected_comp})"],
+                key="batch_role_scope"
+            )
+            keep_u21 = st.checkbox("🌱 기존 '유망주' 등급 유지 (백업 구간일 때 덮어쓰지 않음)", value=True, key="batch_keep_u21")
+
+            target_df = df_injuries.copy()
+            if selected_comp != "전체 보기 (통합)" and league_col_name:
+                target_df = target_df[target_df[league_col_name].astype(str).str.strip() == str(selected_comp).strip()]
+
+            if scope_choice.startswith("현재 팀만"):
+                target_df = target_df[target_df[team_col_name].astype(str).str.strip() == str(target_team).strip()]
+            elif scope_choice.startswith("작업 바구니"):
+                target_df = target_df[target_df[team_col_name].astype(str).str.strip().isin(active_teams)]
+
+            changes_preview = []
+            batch_updates = []
+
+            role_col_idx = df_injuries.columns.get_loc("역할") if "역할" in df_injuries.columns else 10
+            role_col_letter = chr(65 + role_col_idx)  # 기본 K열
+
+            for idx, row in target_df.iterrows():
+                s_val = safe_int(row.get("선발", row.get(df_injuries.columns[6], 0)))
+                sub_val = safe_int(row.get("교체", row.get(df_injuries.columns[7], 0)))
+                curr_r = str(row.get("역할", row.get(df_injuries.columns[10], ""))).strip()
+                is_u21_keep = keep_u21 and (curr_r == "유망주")
+                new_r, _, _ = calculate_player_role(s_val, sub_val, current_round, is_u21=is_u21_keep)
+
+                if curr_r != new_r:
+                    p_name = str(row.get("선수한글명", "")).strip() or str(row.get("선수영문명", "")).strip()
+                    t_name = str(row.get(team_col_name, "")).strip()
+                    changes_preview.append({
+                        "팀": t_name,
+                        "선수": p_name,
+                        "기록": f"{s_val}선/{sub_val}교",
+                        "기존": curr_r,
+                        "변경": new_r
+                    })
+                    batch_updates.append({
+                        "range": f"{role_col_letter}{idx + 2}",
+                        "values": [[new_r]]
+                    })
+
+            if changes_preview:
+                st.warning(f"총 {len(target_df)}명 중 **{len(changes_preview)}명**의 등급이 변경됩니다.")
+                st.dataframe(pd.DataFrame(changes_preview), use_container_width=True, hide_index=True, height=min(280, 42 + len(changes_preview) * 35))
+
+                if st.button(f"⚡ {len(changes_preview)}명 등급 한 번에 적용하기", type="primary", use_container_width=True):
+                    client = get_gspread_client()
+                    if client:
+                        with st.spinner("구글 시트에 일괄 반영 중..."):
+                            try:
+                                spreadsheet = client.open_by_key(spreadsheet_id)
+                                ws_inj = spreadsheet.worksheet(injury_sheet_name)
+                                ws_inj.batch_update(batch_updates, value_input_option="USER_ENTERED")
+                                time.sleep(0.3)
+                                st.cache_data.clear()
+                                st.success(f"🎉 {len(changes_preview)}명의 등급이 {current_round}R 기준으로 자동 갱신되었습니다!")
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"일괄 갱신 실패: {e}")
+                    else:
+                        st.warning("구글 시트 연결 실패.")
+            else:
+                st.success(f"✅ 대상 {len(target_df)}명 모두 현재 {current_round}R 기준 등급과 일치합니다!")
+        else:
+            st.info("시트에 등록된 데이터가 없습니다.")
+
+        render_role_criteria_box()
 
 st.markdown("---")
 # =========================================================
