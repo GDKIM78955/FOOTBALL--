@@ -772,7 +772,13 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
-# 1단계: 리그 먼저 선택
+# 세션 상태 초기화 (시즌 리셋 방지 & 리그별 진행 라운드 기억)
+if "saved_season_val" not in st.session_state:
+    st.session_state.saved_season_val = "25-26"
+if "league_rounds_map" not in st.session_state:
+    st.session_state.league_rounds_map = {}
+
+# 1단계: 리그 먼저 선택 + 진행 라운드 입력
 base_competitions = [
     "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
     "UCL", "UEL", "UECL",
@@ -792,7 +798,7 @@ for c in sheet_all_competitions + base_competitions:
 comp_options.append("전체 보기 (통합)")
 comp_options.append("➕ 직접 입력 (새 대회/리그)")
 
-c_lg1, c_lg2, c_lg3 = st.columns([1.1, 1.3, 1.1])
+c_lg1, c_lg2, c_lg3, c_lg4 = st.columns([1.1, 1.3, 0.8, 0.9])
 selected_comp_raw = c_lg1.selectbox("1️⃣ 작업할 리그/대회 먼저 선택", comp_options, index=0)
 
 if selected_comp_raw == "➕ 직접 입력 (새 대회/리그)":
@@ -828,7 +834,22 @@ auto_title_map = {
 }
 default_title_val = auto_title_map.get(selected_comp.upper(), auto_title_map.get(selected_comp, f"{selected_comp} 기록"))
 inj_league_title = c_lg2.text_input("2️⃣ 카드 리포트 기준 표기", value=default_title_val)
-show_all_teams_toggle = c_lg3.checkbox("🌐 타 리그/전체 팀도 목록에 표시", value=False)
+
+# 리그별 직전 라운드(진행 경기 수) 입력 및 기억
+default_round = st.session_state.league_rounds_map.get(selected_comp, 10)
+current_round = c_lg3.number_input(
+    f"3️⃣ [{selected_comp}] 진행 라운드",
+    min_value=1,
+    max_value=60,
+    value=int(default_round),
+    step=1,
+    key=f"round_input_{selected_comp}",
+    help="직전 라운드까지 진행된 경기 수를 입력하면 선수 등급(핵심주전/주전/로테이션/백업)을 자동 계산합니다."
+)
+st.session_state.league_rounds_map[selected_comp] = current_round
+
+c_lg4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+show_all_teams_toggle = c_lg4.checkbox("🌐 전체 팀 표시", value=False)
 
 league_teams_set = set()
 if selected_comp != "전체 보기 (통합)":
@@ -914,6 +935,40 @@ def clean_team_name(name_str):
     return cleaned.strip()
 
 
+def calculate_player_role(start_cnt, sub_cnt, total_rounds, is_u21=False):
+    """진행 라운드 대비 선발/출전 비율로 선수 등급 자동 계산"""
+    r = max(1, int(total_rounds))
+    start_pct = (start_cnt / r) * 100.0
+    app_pct = ((start_cnt + sub_cnt) / r) * 100.0
+
+    if start_pct >= 80.0:
+        rec = "핵심 주전"
+    elif start_pct >= 50.0:
+        rec = "주전"
+    elif app_pct >= 50.0:
+        rec = "로테이션"
+    else:
+        rec = "유망주" if is_u21 else "백업"
+    return rec, start_pct, app_pct
+
+
+def render_role_criteria_box():
+    """선수 등급 산정 기준표 (상시 참고용)"""
+    st.markdown(
+        f"""
+        <div style="background:#0f172a; border:1px solid #334155; border-radius:8px; padding:10px 12px; font-size:12px; color:#cbd5e1; margin-top:8px; line-height:1.6;">
+            <div style="font-weight:800; color:#38bdf8; margin-bottom:4px;">📏 선수 등급 산정 기준 (현재 기준: {current_round}라운드)</div>
+            • <b style="color:#a78bfa;">핵심 주전</b>: 선발 비율 <b>80% 이상</b><br>
+            • <b style="color:#f87171;">주전</b>: 선발 비율 <b>50% 이상</b> (80% 미만)<br>
+            • <b style="color:#60a5fa;">로테이션</b>: (선발+교체) 비율 <b>50% 이상</b><br>
+            • <b style="color:#94a3b8;">백업</b>: (선발+교체) 비율 <b>50% 미만</b><br>
+            • <b style="color:#34d399;">유망주</b>: 백업 중 <b>21세 이하</b>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+
 def render_crud_panel(target_team):
     """좌측 고정 선수 관리 패널 (리런되어도 절대 접히지 않음)"""
     team_competitions = []
@@ -935,7 +990,9 @@ def render_crud_panel(target_team):
 
     if crud_mode == "➕ 선수 추가":
         f_s1, f_s2 = st.columns([0.8, 1.4])
-        add_season = f_s1.text_input("시즌", value="25-26", key="add_inj_season")
+        add_season = f_s1.text_input("시즌 (유지됨)", value=st.session_state.saved_season_val, key="add_inj_season_input")
+        if add_season.strip():
+            st.session_state.saved_season_val = add_season.strip()
 
         add_comp_list = [c for c in comp_options if c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]]
         if selected_comp not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"] and selected_comp not in add_comp_list:
@@ -959,8 +1016,19 @@ def render_crud_panel(target_team):
         p_goals = f6.number_input("골", min_value=0, value=0, key="p_goals")
         p_assists = f7.number_input("도움", min_value=0, value=0, key="p_assists")
 
+        # 등급 자동 계산기
+        u21_c1, u21_c2 = st.columns([1.1, 1.1])
+        auto_apply_role = u21_c1.checkbox("⚡ 추천 등급 자동 적용", value=True, key="add_auto_role_chk")
+        is_u21_add = u21_c2.checkbox("🌱 21세 이하 (백업→유망주)", value=False, key="add_u21_chk")
+        rec_role, s_pct, a_pct = calculate_player_role(p_start, p_sub, current_round, is_u21=is_u21_add)
+        st.info(f"📊 **{current_round}R 기준** | 선발 **{s_pct:.1f}%** · 출전 **{a_pct:.1f}%** → 추천 등급: **`{rec_role}`**")
+
         f8, f9 = st.columns(2)
-        p_role = f8.selectbox("팀 내 역할", ROLE_OPTIONS, index=0, key="p_role")
+        if auto_apply_role:
+            p_role = f8.selectbox("팀 내 역할 (자동)", ROLE_OPTIONS, index=ROLE_OPTIONS.index(rec_role), key=f"p_role_auto_{rec_role}")
+        else:
+            p_role = f8.selectbox("팀 내 역할 (수동)", ROLE_OPTIONS, index=0, key="p_role_manual")
+
         p_reason = f9.selectbox("결장 사유", ["부상", "결장의심", "징계/퇴장", "기타"], key="p_reason")
         p_note = st.text_input("특이사항", value="-", placeholder="예: 복귀 예정 10월", key="p_note")
 
@@ -975,7 +1043,7 @@ def render_crud_panel(target_team):
                         spreadsheet = client.open_by_key(spreadsheet_id)
                         ws_inj = spreadsheet.worksheet(injury_sheet_name)
                         new_row = [
-                            add_season.strip(), add_league.strip(), safe_team,
+                            st.session_state.saved_season_val, add_league.strip(), safe_team,
                             p_name_en.strip(), p_name_kr.strip(),
                             p_pos, p_start, p_sub, p_goals, p_assists,
                             p_role, p_reason, p_note.strip() if p_note.strip() else "-"
@@ -991,6 +1059,8 @@ def render_crud_panel(target_team):
                     st.warning("구글 시트 연결 실패.")
             else:
                 st.warning("선수 이름을 입력해 주세요.")
+
+        render_role_criteria_box()
 
     elif crud_mode == "✏️ 정보 수정":
         if not df_injuries.empty and team_col_name:
@@ -1038,11 +1108,22 @@ def render_crud_panel(target_team):
                 e_goals = e3.number_input("골", min_value=0, value=int(target_row_data.get("골", target_row_data.get(df_injuries.columns[8], 0)) or 0), key=f"edit_goals_{sel_idx}")
                 e_assists = e4.number_input("도움", min_value=0, value=int(target_row_data.get("도움", target_row_data.get(df_injuries.columns[9], 0)) or 0), key=f"edit_assists_{sel_idx}")
 
+                # 수정 화면에서도 실시간 등급 계산 안내 표시
+                eu1, eu2 = st.columns([1.1, 1.1])
+                edit_auto_role = eu1.checkbox("⚡ 추천 등급으로 자동 변경", value=False, key=f"edit_auto_role_{sel_idx}")
+                is_u21_edit = eu2.checkbox("🌱 21세 이하 (백업→유망주)", value=False, key=f"edit_u21_{sel_idx}")
+                e_rec_role, e_s_pct, e_a_pct = calculate_player_role(e_start, e_sub, current_round, is_u21=is_u21_edit)
+                st.info(f"📊 **{current_round}R 기준** | 선발 **{e_s_pct:.1f}%** · 출전 **{e_a_pct:.1f}%** → 추천 등급: **`{e_rec_role}`**")
+
                 curr_role = str(target_row_data.get("역할", target_row_data.get(df_injuries.columns[10], "주전"))).strip()
                 dynamic_role_options = ROLE_OPTIONS if curr_role in ROLE_OPTIONS else [curr_role] + ROLE_OPTIONS
 
                 er_col1, er_col2 = st.columns(2)
-                e_role = er_col1.selectbox("역할", dynamic_role_options, index=dynamic_role_options.index(curr_role), key=f"edit_role_{sel_idx}")
+                if edit_auto_role:
+                    e_role = er_col1.selectbox("역할 (자동)", dynamic_role_options, index=dynamic_role_options.index(e_rec_role), key=f"edit_role_auto_{sel_idx}_{e_rec_role}")
+                else:
+                    e_role = er_col1.selectbox("역할", dynamic_role_options, index=dynamic_role_options.index(curr_role), key=f"edit_role_{sel_idx}")
+
                 reason_list = ["부상", "결장의심", "징계/퇴장", "기타"]
                 curr_reason = str(target_row_data.get("결장사유", target_row_data.get("사유", target_row_data.get(df_injuries.columns[11], "부상"))))
                 e_reason = er_col2.selectbox("결장 사유", reason_list, index=reason_list.index(curr_reason) if curr_reason in reason_list else 0, key=f"edit_reason_{sel_idx}")
@@ -1055,7 +1136,7 @@ def render_crud_panel(target_team):
                             spreadsheet = client.open_by_key(spreadsheet_id)
                             ws_inj = spreadsheet.worksheet(injury_sheet_name)
                             updated_row_values = [
-                                str(target_row_data.get("시즌", "25-26")),
+                                str(target_row_data.get("시즌", st.session_state.saved_season_val)),
                                 e_league.strip(),
                                 clean_team_name(target_team),
                                 e_en.strip(), e_kr.strip(),
@@ -1069,6 +1150,8 @@ def render_crud_panel(target_team):
                             st.rerun()
                         except Exception as e:
                             st.error(f"수정 실패: {e}")
+
+                render_role_criteria_box()
             else:
                 st.info(f"[{target_team} - {selected_comp}]에 수정할 선수가 없습니다.")
 
@@ -1149,7 +1232,7 @@ def render_crud_panel(target_team):
                                 new_rows_to_append = []
                                 for _, r in src_rows.iterrows():
                                     new_rows_to_append.append([
-                                        str(r.get("시즌", "25-26")),
+                                        str(r.get("시즌", st.session_state.saved_season_val)),
                                         dst_comp.strip(),
                                         clean_team_name(target_team),
                                         str(r.get("선수영문명", r.get(df_injuries.columns[3], ""))),
