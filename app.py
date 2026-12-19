@@ -772,9 +772,15 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
-# 세션 상태 초기화 (시즌 리셋 방지 & 리그별 진행 라운드 기억)
+# 세션 상태 초기화 (마지막 입력 시즌 기억 & 리그별 진행 라운드 기억)
 if "saved_season_val" not in st.session_state:
-    st.session_state.saved_season_val = "25-26"
+    init_season = "25-26"
+    if not df_injuries.empty and "시즌" in df_injuries.columns:
+        valid_seasons = [str(x).strip() for x in df_injuries["시즌"].dropna().tolist() if str(x).strip() and str(x).strip() != "nan"]
+        if valid_seasons:
+            init_season = valid_seasons[-1]
+    st.session_state.saved_season_val = init_season
+
 if "league_rounds_map" not in st.session_state:
     st.session_state.league_rounds_map = {}
 
@@ -990,9 +996,18 @@ def render_crud_panel(target_team):
 
     if crud_mode == "➕ 선수 추가":
         f_s1, f_s2 = st.columns([0.8, 1.4])
-        add_season = f_s1.text_input("시즌 (유지됨)", value=st.session_state.saved_season_val, key="add_inj_season_input")
-        if add_season.strip():
-            st.session_state.saved_season_val = add_season.strip()
+
+        def _sync_season():
+            val = st.session_state.get("add_inj_season_input", "").strip()
+            if val:
+                st.session_state.saved_season_val = val
+
+        add_season = f_s1.text_input(
+            "시즌 (유지됨)",
+            value=st.session_state.saved_season_val,
+            key="add_inj_season_input",
+            on_change=_sync_season
+        )
 
         add_comp_list = [c for c in comp_options if c not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"]]
         if selected_comp not in ["전체 보기 (통합)", "➕ 직접 입력 (새 대회/리그)"] and selected_comp not in add_comp_list:
@@ -1034,6 +1049,9 @@ def render_crud_panel(target_team):
 
         if st.button("💾 구글 시트에 저장", type="primary", use_container_width=True):
             safe_team = clean_team_name(add_team)
+            season_to_save = add_season.strip() or st.session_state.saved_season_val
+            st.session_state.saved_season_val = season_to_save
+
             if not add_league.strip():
                 st.warning("대회/리그명을 입력해 주세요.")
             elif p_name_en.strip() or p_name_kr.strip():
@@ -1043,7 +1061,7 @@ def render_crud_panel(target_team):
                         spreadsheet = client.open_by_key(spreadsheet_id)
                         ws_inj = spreadsheet.worksheet(injury_sheet_name)
                         new_row = [
-                            st.session_state.saved_season_val, add_league.strip(), safe_team,
+                            season_to_save, add_league.strip(), safe_team,
                             p_name_en.strip(), p_name_kr.strip(),
                             p_pos, p_start, p_sub, p_goals, p_assists,
                             p_role, p_reason, p_note.strip() if p_note.strip() else "-"
@@ -1051,6 +1069,9 @@ def render_crud_panel(target_team):
                         ws_inj.append_row(new_row, value_input_option="USER_ENTERED")
                         time.sleep(0.3)
                         st.cache_data.clear()
+                        # 저장 후 시즌은 유지하고, 선수 이름/스탯/특이사항만 깔끔하게 리셋
+                        for reset_k in ["p_name_en", "p_name_kr", "p_start", "p_sub", "p_goals", "p_assists", "p_note"]:
+                            st.session_state.pop(reset_k, None)
                         st.success(f"🎉 [{safe_team}] {p_name_kr or p_name_en} 저장 완료!")
                         st.rerun()
                     except Exception as e:
