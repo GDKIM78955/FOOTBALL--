@@ -739,6 +739,9 @@ st.markdown("---")
 # =========================================================
 # === [PART 3] 리그 우선 필터 / 바구니 / 선수 관리 패널 함수 ===
 # =========================================================
+import urllib.request
+import urllib.parse
+
 team_col_name = "팀명" if not df_injuries.empty and "팀명" in df_injuries.columns else (df_injuries.columns[2] if not df_injuries.empty and len(df_injuries.columns) > 2 else None)
 league_col_name = "리그명" if not df_injuries.empty and "리그명" in df_injuries.columns else (df_injuries.columns[1] if not df_injuries.empty and len(df_injuries.columns) > 1 else None)
 
@@ -948,6 +951,65 @@ def safe_int(val):
         return 0
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def translate_player_name_en_to_kr(en_name):
+    """1순위: 위키백과 공식 한국어 선수명 / 2순위: 구글 번역기 자동 보완"""
+    name = str(en_name).strip()
+    if not name:
+        return ""
+
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; FootballInjuryApp/1.0)"}
+
+    # 1순위: 영문 위키백과 검색 -> 한국어 위키백과 공식 표기 추출
+    for q_text in [f"{name} footballer", name]:
+        try:
+            params = urllib.parse.urlencode({
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": q_text,
+                "gsrlimit": 3,
+                "prop": "langlinks",
+                "lllang": "ko",
+                "format": "json"
+            })
+            req = urllib.request.Request(f"https://en.wikipedia.org/w/api.php?{params}", headers=headers)
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                pages = data.get("query", {}).get("pages", {})
+                sorted_pages = sorted(pages.values(), key=lambda x: x.get("index", 99))
+                for p in sorted_pages:
+                    ll = p.get("langlinks", [])
+                    if ll and ll[0].get("*"):
+                        ko_title = ll[0]["*"]
+                        # 뒤에 붙는 '(축구 선수)' 등 괄호 설명 제거
+                        ko_clean = re.sub(r"\s*\([^)]*\)$", "", ko_title).strip()
+                        if ko_clean:
+                            return ko_clean
+        except Exception:
+            pass
+
+    # 2순위: 한국어 위키 문서가 없는 유망주/하부리그 선수는 구글 번역 보완
+    try:
+        g_params = urllib.parse.urlencode({
+            "client": "gtx",
+            "sl": "en",
+            "tl": "ko",
+            "dt": "t",
+            "q": name
+        })
+        req = urllib.request.Request(f"https://translate.googleapis.com/translate_a/single?{g_params}", headers=headers)
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            g_data = json.loads(resp.read().decode("utf-8"))
+            if g_data and g_data[0]:
+                translated = "".join([seg[0] for seg in g_data[0] if seg and seg[0]]).strip()
+                if translated:
+                    return translated
+    except Exception:
+        pass
+
+    return ""
+
+
 def calculate_player_role(start_cnt, sub_cnt, total_rounds, is_u21=False):
     """진행 라운드 대비 선발/출전 비율로 선수 등급 자동 계산"""
     r = max(1, int(total_rounds))
@@ -1027,8 +1089,28 @@ def render_crud_panel(target_team):
 
         add_team = st.text_input("팀명 (자동 정제됨)", value=target_team, key=f"add_inj_team_{target_team}")
 
+        # 영문명 -> 한글명 자동변환 체크박스 & 수동 변환 버튼
+        tr_c1, tr_c2 = st.columns([1.5, 0.7])
+        auto_tr_kr = tr_c1.checkbox("🔤 영문→한글 자동변환 (체크 유지)", value=True, key="auto_kr_name_chk")
+
+        def _auto_fill_kr_name():
+            if st.session_state.get("auto_kr_name_chk", True):
+                en_val = st.session_state.get("p_name_en", "").strip()
+                if en_val:
+                    kr_res = translate_player_name_en_to_kr(en_val)
+                    if kr_res:
+                        st.session_state["p_name_kr"] = kr_res
+
+        if tr_c2.button("🔍 한글 변환", use_container_width=True, help="영문명을 바탕으로 한글명을 수동으로 다시 검색합니다."):
+            en_val = st.session_state.get("p_name_en", "").strip()
+            if en_val:
+                kr_res = translate_player_name_en_to_kr(en_val)
+                if kr_res:
+                    st.session_state["p_name_kr"] = kr_res
+                    st.rerun()
+
         f1, f2, f3 = st.columns([1.2, 1.2, 0.8])
-        p_name_en = f1.text_input("선수 영문명", placeholder="Lucas Paquetá", key="p_name_en")
+        p_name_en = f1.text_input("선수 영문명", placeholder="Lucas Paquetá", key="p_name_en", on_change=_auto_fill_kr_name)
         p_name_kr = f2.text_input("선수 한글명", placeholder="루카스 파케타", key="p_name_kr")
         p_pos = f3.selectbox("포지션", ["FW", "MF", "DF", "GK"], key="p_pos")
 
