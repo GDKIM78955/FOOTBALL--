@@ -744,6 +744,7 @@ import urllib.parse
 import urllib.error
 import base64
 import unicodedata
+import hashlib
 
 
 def get_col_name(df, candidates, fallback_idx):
@@ -799,7 +800,7 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
-# 세션 상태 초기화 (마지막 입력 시즌, 라운드, 자동변환 설정, 스캔 메모장, Gemini 키)
+# 세션 상태 초기화 (마지막 입력 시즌, 라운드, 자동변환 설정, 스캔 메모장, Gemini 설정)
 if "saved_season_val" not in st.session_state:
     init_season = "25-26"
     if not df_injuries.empty and "시즌" in df_injuries.columns:
@@ -817,8 +818,20 @@ if "saved_auto_kr_opt" not in st.session_state:
 if "gemini_api_key_mem" not in st.session_state:
     st.session_state.gemini_api_key_mem = get_default_gemini_key()
 
+if "gemini_auto_mode" not in st.session_state:
+    st.session_state.gemini_auto_mode = True
+
 if "gemini_model_mem" not in st.session_state:
-    st.session_state.gemini_model_mem = "gemini-2.5-flash"
+    st.session_state.gemini_model_mem = ""  # 빈 값이면 자동 우선순위 사용
+
+if "gemini_last_ok_model" not in st.session_state:
+    st.session_state.gemini_last_ok_model = ""
+
+if "gemini_last_ok_sec" not in st.session_state:
+    st.session_state.gemini_last_ok_sec = None
+
+if "gemini_speed_results" not in st.session_state:
+    st.session_state.gemini_speed_results = []
 
 if "scan_memo_missing" not in st.session_state:
     st.session_state.scan_memo_missing = []
@@ -1018,7 +1031,6 @@ def translate_player_name_en_to_kr(en_name):
 
     headers = {"User-Agent": "Mozilla/5.0 (compatible; FootballInjuryApp/1.0)"}
 
-    # 1순위: 영문 위키백과 검색 -> 한국어 위키백과 공식 표기 추출
     for q_text in [f"{name} footballer", name]:
         try:
             params = urllib.parse.urlencode({
@@ -1045,7 +1057,6 @@ def translate_player_name_en_to_kr(en_name):
         except Exception:
             pass
 
-    # 2순위: 한국어 위키 문서가 없는 유망주/하부리그 선수는 구글 번역 보완
     try:
         g_params = urllib.parse.urlencode({
             "client": "gtx",
@@ -1067,8 +1078,147 @@ def translate_player_name_en_to_kr(en_name):
     return ""
 
 
-def analyze_fotmob_screenshot(image_bytes, mime_type, api_key, model_name="gemini-2.5-flash"):
-    """풋몹 '부상 및 출장 정지 선수' 캡처에서 왼쪽(홈) / 오른쪽(원정) 명단을 JSON으로 추출"""
+def list_supported_gemini_models(api_key):
+    """현재 API 키에서 generateContent를 지원하는 gemini 모델 목록 조회 및 우선순위 정렬"""
+    key = str(api_key or "").strip()
+    if not key:
+        return []
+
+    raw_models = []
+    page_token = ""
+    for _ in range(3):
+        qs = {"pageSize": "100"}
+        if page_token:
+            qs["pageToken"] = page_token
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?{urllib.parse.urlencode(qs)}"
+        req = urllib.request.Request(url, headers={"x-goog-api-key": key}, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as he:
+            err_body = he.read().decode("utf-8", errors="ignore")
+            raise RuntimeError(f"모델 목록 조회 오류 ({he.code}): {err_body[:300]}")
+        raw_models.extend(data.get("models", []))
+        page_token = data.get("nextPageToken", "")
+        if not page_token:
+            break
+
+    exclude_words = [
+        "embedding", "aqa", "imagen", "veo", "tts", "audio",
+        "live", "robotics", "computer-use", "deep-research",
+        "customtools", "whisper", "transcribe", "lyria", "learnlm",
+        "-image", "image-generation", "image-preview", "gemma",
+        "native-audio", "dialog", "bisect"
+    ]
+
+    candidates = []
+    for m in raw_models:
+        methods = m.get("supportedGenerationMethods", [])
+        if "generateContent" not in methods:
+            continue
+        full_name = str(m.get("name", "")).strip()
+        short_name = full_name.replace("models/", "").strip()
+        lname = short_name.lower()
+        if not lname.startswith("gemini-"):
+            continue
+        if any(w in lname for w in exclude_words):
+            continue
+        candidates.append(short_name)
+
+    candidates = list(dict.fromkeys(candidates))
+
+    def _model_rank(name):
+        ln = name.lower()
+        m_ver = re.search(r"gemini-(\d+(?:\.\d+)?)", ln)
+        ver = float(m_ver.group(1)) if m_ver else 0.0
+        is_latest_alias = 1 if "-latest" in ln else 0
+        is_preview = 1 if any(t in ln for t in ["preview", "exp", "experimental", "beta"]) else 0
+        is_thinking = 1 if "thinking" in ln else 0
+        if "flash-lite" in ln:
+            tier = 1
+        elif "flash" in ln:
+            tier = 0
+        elif "pro" in ln:
+            tier = 2
+        else:
+            tier = 3
+        is_dated = 1 if re.search(r"-\d{2}-\d{2}$|-\d{3,4}$|-\d{8}$", ln) else 0
+        return (is_preview, is_thinking, is_latest_alias, tier, -ver, is_dated, ln)
+
+    candidates.sort(key=_model_rank)
+    return candidates
+
+
+def get_cached_gemini_models(api_key, force_refresh=False):
+    """시트 저장 시 cache_data.clear()에 영향받지 않도록 session_state에 1시간 보관"""
+    key = str(api_key or "").strip()
+    if not key:
+        return []
+    key_tag = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    cache = st.session_state.get("gemini_model_list_cache")
+    now_ts = time.time()
+    if (
+        not force_refresh
+        and isinstance(cache, dict)
+        and cache.get("key_tag") == key_tag
+        and (now_ts - cache.get("ts", 0)) < 3600
+        and cache.get("models")
+    ):
+        return cache["models"]
+
+    models = list_supported_gemini_models(key)
+    st.session_state["gemini_model_list_cache"] = {
+        "key_tag": key_tag,
+        "ts": now_ts,
+        "models": models
+    }
+    return models
+
+
+def benchmark_gemini_models(api_key, candidate_models, max_test=4):
+    """상위 후보 모델들의 실제 응답 속도를 측정해 가장 빠른 정상 모델 반환"""
+    results = []
+    targets = candidate_models[:max_test]
+    payload = {
+        "contents": [{"parts": [{"text": "Reply OK"}]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 64}
+    }
+    body = json.dumps(payload).encode("utf-8")
+
+    for m_name in targets:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent"
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key.strip()
+            },
+            method="POST"
+        )
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                elapsed = time.perf_counter() - t0
+                if data.get("candidates"):
+                    results.append({"모델명": m_name, "상태": "정상", "속도(초)": round(elapsed, 2)})
+                else:
+                    results.append({"모델명": m_name, "상태": "응답없음", "속도(초)": None})
+        except urllib.error.HTTPError as he:
+            if he.code in (401, 403):
+                raise RuntimeError(f"API 키 인증/권한 오류 ({he.code}). Gemini API 키를 확인해 주세요.")
+            results.append({"모델명": m_name, "상태": f"오류 {he.code}", "속도(초)": None})
+        except Exception:
+            results.append({"모델명": m_name, "상태": "지연/실패", "속도(초)": None})
+
+    ok_items = [r for r in results if r["상태"] == "정상" and r["속도(초)"] is not None]
+    ok_items.sort(key=lambda x: x["속도(초)"])
+    fastest = ok_items[0] if ok_items else None
+    return results, fastest
+
+
+def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_json_mime=True):
     b64_img = base64.b64encode(image_bytes).decode("utf-8")
     prompt = """이 이미지는 축구 사이트(FotMob 등)의 '부상 및 출장 정지 선수' 캡처입니다.
 레이아웃은 왼쪽 열이 홈팀(home), 오른쪽 열이 원정팀(away)입니다.
@@ -1094,6 +1244,10 @@ def analyze_fotmob_screenshot(image_bytes, mime_type, api_key, model_name="gemin
   ]
 }"""
 
+    gen_cfg = {"temperature": 0.1}
+    if use_json_mime:
+        gen_cfg["responseMimeType"] = "application/json"
+
     payload = {
         "contents": [
             {
@@ -1108,10 +1262,7 @@ def analyze_fotmob_screenshot(image_bytes, mime_type, api_key, model_name="gemin
                 ]
             }
         ],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json"
-        }
+        "generationConfig": gen_cfg
     }
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name.strip()}:generateContent"
@@ -1124,16 +1275,14 @@ def analyze_fotmob_screenshot(image_bytes, mime_type, api_key, model_name="gemin
         },
         method="POST"
     )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            res_json = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as he:
-        err_body = he.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"Gemini API 오류 ({he.code}): {err_body[:400]}")
+    t0 = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        res_json = json.loads(resp.read().decode("utf-8"))
+    elapsed = time.perf_counter() - t0
 
     candidates = res_json.get("candidates", [])
     if not candidates:
-        raise RuntimeError("이미지 분석 결과를 받지 못했습니다. 다른 캡처로 다시 시도해 주세요.")
+        raise ValueError("응답 후보 없음")
 
     raw_text = "".join(
         p.get("text", "")
@@ -1146,7 +1295,45 @@ def analyze_fotmob_screenshot(image_bytes, mime_type, api_key, model_name="gemin
     return {
         "home": parsed.get("home", []) if isinstance(parsed.get("home"), list) else [],
         "away": parsed.get("away", []) if isinstance(parsed.get("away"), list) else []
-    }
+    }, elapsed
+
+
+def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_models, max_attempts=6):
+    """후보 모델 순서대로 시도하고 오류(404/429/500/503/지연 등) 시 자동 전환"""
+    models_to_try = list(dict.fromkeys([m.strip() for m in candidate_models if str(m).strip()]))[:max_attempts]
+    if not models_to_try:
+        raise RuntimeError("시도할 Gemini 모델 목록이 비어 있습니다. API 키와 모델 설정을 확인해 주세요.")
+
+    tried_logs = []
+    for m_name in models_to_try:
+        try:
+            parsed, elapsed = _call_gemini_fotmob_once(image_bytes, mime_type, api_key, m_name, use_json_mime=True)
+            return parsed, m_name, elapsed, tried_logs
+        except urllib.error.HTTPError as he:
+            err_body = he.read().decode("utf-8", errors="ignore")
+            if he.code in (401, 403):
+                raise RuntimeError(f"Gemini API 키 인증/권한 오류 ({he.code}): {err_body[:300]}")
+            # JSON 모드 미지원 모델일 경우 한 번만 일반 텍스트 모드로 재시도
+            if he.code == 400 and ("json" in err_body.lower() or "mime" in err_body.lower()):
+                try:
+                    parsed, elapsed = _call_gemini_fotmob_once(image_bytes, mime_type, api_key, m_name, use_json_mime=False)
+                    return parsed, m_name, elapsed, tried_logs
+                except urllib.error.HTTPError as he2:
+                    tried_logs.append(f"{m_name}(HTTP {he2.code})")
+                    continue
+                except Exception:
+                    tried_logs.append(f"{m_name}(응답파싱실패)")
+                    continue
+            tried_logs.append(f"{m_name}(HTTP {he.code})")
+            continue
+        except (urllib.error.URLError, TimeoutError):
+            tried_logs.append(f"{m_name}(시간초과/연결오류)")
+            continue
+        except (json.JSONDecodeError, ValueError):
+            tried_logs.append(f"{m_name}(형식오류)")
+            continue
+
+    raise RuntimeError(f"모든 후보 모델 호출 실패: {', '.join(tried_logs)}")
 
 
 def compare_scan_with_sheet(scan_side_players, team_name, side_label, comp_name):
@@ -1352,10 +1539,8 @@ def render_crud_panel(target_team):
     )
 
     if crud_mode == "➕ 추가":
-        # 스캔 대기 선수가 있으면 입력칸 바로 위에 표시 (클릭 한 번으로 연속 등록)
         render_scan_memo_bar(key_prefix="add_top")
 
-        # 경고 없이 session_state 기본값 초기화
         st.session_state.setdefault("p_name_en", "")
         st.session_state.setdefault("p_name_kr", "")
         st.session_state.setdefault("p_start", 0)
@@ -1390,7 +1575,6 @@ def render_crud_panel(target_team):
 
         add_team = st.text_input("팀명 (자동 정제됨)", value=target_team, key=f"add_inj_team_{target_team}")
 
-        # 영문명 -> 한글명 자동변환 체크박스 & 수동 변환 버튼
         def _sync_auto_kr_opt():
             st.session_state["saved_auto_kr_opt"] = st.session_state.get("auto_kr_name_chk", True)
 
@@ -1435,7 +1619,6 @@ def render_crud_panel(target_team):
         p_goals = f6.number_input("골", min_value=0, key="p_goals")
         p_assists = f7.number_input("도움", min_value=0, key="p_assists")
 
-        # 등급 자동 계산기
         u21_c1, u21_c2 = st.columns([1.1, 1.1])
         auto_apply_role = u21_c1.checkbox("⚡ 추천 등급 자동 적용", value=True, key="add_auto_role_chk")
         is_u21_add = u21_c2.checkbox("🌱 21세 이하 (백업→유망주)", value=False, key="add_u21_chk")
@@ -1474,7 +1657,6 @@ def render_crud_panel(target_team):
                         time.sleep(0.3)
                         st.cache_data.clear()
 
-                        # 스캔 대기 메모장에서 방금 저장한 선수 자동 제거
                         saved_norm = normalize_en_name(p_name_en)
                         active_id = st.session_state.get("active_scan_item_id")
                         st.session_state.scan_memo_missing = [
@@ -1643,7 +1825,6 @@ def render_crud_panel(target_team):
                                 time.sleep(0.3)
                                 st.cache_data.clear()
 
-                                # 복귀 의심 목록에서도 자동 제거
                                 rm_norm = normalize_en_name(sel_player_to_remove[3])
                                 st.session_state.scan_memo_returned = [
                                     r for r in st.session_state.scan_memo_returned
@@ -1787,6 +1968,50 @@ def render_crud_panel(target_team):
     elif crud_mode == "📸 사진스캔":
         st.caption(f"풋몹 '부상 및 출장 정지 선수' 캡처를 올리면 **[{selected_comp}]** 시트 명단과 자동 대조합니다.")
 
+        available_models = []
+        model_fetch_err = ""
+        if st.session_state.gemini_api_key_mem:
+            try:
+                available_models = get_cached_gemini_models(st.session_state.gemini_api_key_mem)
+            except Exception as me:
+                model_fetch_err = str(me)
+
+        # 현재 자동 선택 상태 & 원클릭 속도 체크 바
+        ms_c1, ms_c2 = st.columns([2.2, 1.0])
+        if st.session_state.gemini_last_ok_model:
+            sec_txt = f" ({st.session_state.gemini_last_ok_sec:.2f}초)" if st.session_state.gemini_last_ok_sec is not None else ""
+            status_line = f"🤖 자동 전환 **{'ON' if st.session_state.gemini_auto_mode else 'OFF'}** · 최근 정상: `{st.session_state.gemini_last_ok_model}`{sec_txt}"
+        elif available_models:
+            status_line = f"🤖 자동 전환 **{'ON' if st.session_state.gemini_auto_mode else 'OFF'}** · 추천 1순위: `{available_models[0]}` (총 {len(available_models)}개)"
+        else:
+            status_line = "🤖 지원 모델 목록 대기 중 (API 키를 확인하세요)"
+        ms_c1.caption(status_line)
+
+        if ms_c2.button("⚡ 속도 체크", key="gemini_speed_test_btn", use_container_width=True, help="상위 후보 모델의 응답 속도를 측정해 가장 빠른 모델을 자동 선택합니다."):
+            if not st.session_state.gemini_api_key_mem:
+                st.warning("먼저 아래 설정에 Gemini API 키를 입력해 주세요.")
+            else:
+                with st.spinner("지원 모델 응답 속도 측정 중..."):
+                    try:
+                        models_now = get_cached_gemini_models(st.session_state.gemini_api_key_mem, force_refresh=True)
+                        if not models_now:
+                            st.warning("사용 가능한 Gemini 모델을 찾지 못했습니다.")
+                        else:
+                            spd_rows, fastest = benchmark_gemini_models(st.session_state.gemini_api_key_mem, models_now, max_test=4)
+                            st.session_state.gemini_speed_results = spd_rows
+                            if fastest:
+                                st.session_state.gemini_last_ok_model = fastest["모델명"]
+                                st.session_state.gemini_last_ok_sec = fastest["속도(초)"]
+                                st.rerun()
+                    except Exception as se:
+                        st.error(f"속도 체크 실패: {se}")
+
+        if st.session_state.gemini_speed_results:
+            st.dataframe(pd.DataFrame(st.session_state.gemini_speed_results), use_container_width=True, hide_index=True)
+
+        if model_fetch_err:
+            st.caption(f"⚠️ 모델 목록 조회 실패: {model_fetch_err}")
+
         with st.expander("⚙️ Gemini API / 모델 설정", expanded=(not bool(st.session_state.gemini_api_key_mem))):
             api_input = st.text_input(
                 "Gemini API Key",
@@ -1797,13 +2022,37 @@ def render_crud_panel(target_team):
             )
             st.session_state.gemini_api_key_mem = api_input.strip()
 
-            model_input = st.text_input(
-                "모델명 (오류 시 본인 계정 지원 모델명으로 변경)",
-                value=st.session_state.gemini_model_mem,
-                key="gemini_model_input"
+            def _sync_auto_model():
+                st.session_state["gemini_auto_mode"] = st.session_state.get("gemini_auto_mode_chk", True)
+
+            st.checkbox(
+                "🔄 오류 시 지원 모델 자동 전환 (권장)",
+                value=st.session_state["gemini_auto_mode"],
+                key="gemini_auto_mode_chk",
+                on_change=_sync_auto_model
             )
-            if model_input.strip():
-                st.session_state.gemini_model_mem = model_input.strip()
+
+            auto_label = "⚡ 자동 선택 (추천/최근 빠른 모델 우선)"
+            sel_options = [auto_label] + available_models
+            curr_pref = st.session_state.gemini_model_mem if st.session_state.gemini_model_mem in available_models else auto_label
+            pm_c1, pm_c2 = st.columns([2.2, 0.9])
+            chosen_model = pm_c1.selectbox(
+                "우선 사용할 모델 (현재 키 지원 목록)",
+                sel_options,
+                index=sel_options.index(curr_pref),
+                key="gemini_pref_model_sel"
+            )
+            st.session_state.gemini_model_mem = "" if chosen_model == auto_label else chosen_model
+
+            pm_c2.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+            if pm_c2.button("🔄 새로고침", key="gemini_refresh_models_btn", use_container_width=True):
+                if st.session_state.gemini_api_key_mem:
+                    try:
+                        get_cached_gemini_models(st.session_state.gemini_api_key_mem, force_refresh=True)
+                        st.session_state.gemini_speed_results = []
+                        st.rerun()
+                    except Exception as re_err:
+                        st.error(f"갱신 실패: {re_err}")
 
         scan_team_choices = ["(선택 안 함)"] + team_options
         def_home_team = active_teams[0] if len(active_teams) >= 1 and active_teams[0] in scan_team_choices else "(선택 안 함)"
@@ -1842,14 +2091,35 @@ def render_crud_panel(target_team):
             elif scan_home_team == scan_away_team:
                 st.warning("홈팀과 원정팀이 같습니다. 서로 다른 팀을 선택하거나 한쪽을 '(선택 안 함)'으로 두세요.")
             else:
-                with st.spinner("사진에서 선수 명단을 추출하고 시트와 대조 중..."):
+                with st.spinner("지원 모델로 사진 분석 및 시트 대조 중..."):
                     try:
-                        parsed = analyze_fotmob_screenshot(
+                        models_for_call = available_models
+                        if not models_for_call:
+                            try:
+                                models_for_call = get_cached_gemini_models(st.session_state.gemini_api_key_mem, force_refresh=True)
+                            except Exception:
+                                models_for_call = []
+
+                        if st.session_state.gemini_auto_mode:
+                            ordered_candidates = []
+                            if st.session_state.gemini_last_ok_model and st.session_state.gemini_last_ok_model in models_for_call:
+                                ordered_candidates.append(st.session_state.gemini_last_ok_model)
+                            if st.session_state.gemini_model_mem:
+                                ordered_candidates.append(st.session_state.gemini_model_mem)
+                            ordered_candidates.extend(models_for_call)
+                        else:
+                            single = st.session_state.gemini_model_mem or (models_for_call[0] if models_for_call else "")
+                            ordered_candidates = [single] if single else []
+
+                        parsed, used_model, elapsed_sec, tried_logs = analyze_fotmob_screenshot_auto(
                             uploaded_img.getvalue(),
                             uploaded_img.type or "image/png",
                             st.session_state.gemini_api_key_mem,
-                            model_name=st.session_state.gemini_model_mem
+                            ordered_candidates,
+                            max_attempts=6 if st.session_state.gemini_auto_mode else 1
                         )
+                        st.session_state.gemini_last_ok_model = used_model
+                        st.session_state.gemini_last_ok_sec = round(elapsed_sec, 2)
 
                         all_missing, all_returned, all_matched = [], [], []
 
@@ -1871,15 +2141,16 @@ def render_crud_panel(target_team):
                         st.session_state.active_scan_item_id = None
 
                         st.success(
-                            f"분석 완료! 신규 누락 **{len(all_missing)}명** · 복귀 의심 **{len(all_returned)}명** · 일치 **{len(all_matched)}명**"
+                            f"분석 완료! 신규 누락 **{len(all_missing)}명** · 복귀 의심 **{len(all_returned)}명** · 일치 **{len(all_matched)}명** "
+                            f"| 사용 모델: `{used_model}` ({elapsed_sec:.2f}초)"
                         )
+                        if tried_logs:
+                            st.caption(f"ℹ️ 앞선 모델 오류로 자동 전환됨: {', '.join(tried_logs)}")
                     except Exception as e:
                         st.error(f"스캔 실패: {e}")
 
-        # 1) 시트에 없는 신규 선수 (대기 메모장)
         render_scan_memo_bar(key_prefix="scan_tab")
 
-        # 2) 복귀 의심 선수 (시트엔 있는데 사진엔 없음)
         ret_list = st.session_state.get("scan_memo_returned", [])
         if ret_list:
             with st.container(border=True):
@@ -1896,7 +2167,6 @@ def render_crud_panel(target_team):
                         use_container_width=True
                     )
 
-        # 3) 이미 등록된 일치 선수
         ok_list = st.session_state.get("scan_memo_matched", [])
         if ok_list:
             matched_summary = ", ".join([f"[{x['team']}] {x['kr_name'] or x['en_name']}" for x in ok_list])
