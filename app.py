@@ -737,13 +737,37 @@ with st.expander("🚨 [기간 및 리그별 퇴장 발생 경기 자동 추적 
 
 st.markdown("---")
 # =========================================================
-# === [PART 3] 리그 우선 필터 / 바구니 / 선수 관리 패널 함수 ===
+# === [PART 3] 리그 우선 필터 / 바구니 / 선수 관리 & 사진 스캔 ===
 # =========================================================
 import urllib.request
 import urllib.parse
+import urllib.error
+import base64
+import unicodedata
 
-team_col_name = "팀명" if not df_injuries.empty and "팀명" in df_injuries.columns else (df_injuries.columns[2] if not df_injuries.empty and len(df_injuries.columns) > 2 else None)
-league_col_name = "리그명" if not df_injuries.empty and "리그명" in df_injuries.columns else (df_injuries.columns[1] if not df_injuries.empty and len(df_injuries.columns) > 1 else None)
+
+def get_col_name(df, candidates, fallback_idx):
+    if df.empty:
+        return None
+    for c in candidates:
+        if c in df.columns:
+            return c
+    if len(df.columns) > fallback_idx:
+        return df.columns[fallback_idx]
+    return None
+
+
+def get_default_gemini_key():
+    try:
+        return str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+    except Exception:
+        return ""
+
+
+team_col_name = get_col_name(df_injuries, ["팀명"], 2)
+league_col_name = get_col_name(df_injuries, ["리그명"], 1)
+en_col_name = get_col_name(df_injuries, ["선수영문명", "영문명"], 3)
+kr_col_name = get_col_name(df_injuries, ["선수한글명", "한글명"], 4)
 
 all_known_teams = set()
 if not df_injuries.empty and team_col_name:
@@ -775,7 +799,7 @@ with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이�
         st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
         st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
 
-# 세션 상태 초기화 (마지막 입력 시즌 기억 & 리그별 진행 라운드 기억)
+# 세션 상태 초기화 (마지막 입력 시즌, 라운드, 자동변환 설정, 스캔 메모장, Gemini 키)
 if "saved_season_val" not in st.session_state:
     init_season = "25-26"
     if not df_injuries.empty and "시즌" in df_injuries.columns:
@@ -786,6 +810,27 @@ if "saved_season_val" not in st.session_state:
 
 if "league_rounds_map" not in st.session_state:
     st.session_state.league_rounds_map = {}
+
+if "saved_auto_kr_opt" not in st.session_state:
+    st.session_state.saved_auto_kr_opt = True
+
+if "gemini_api_key_mem" not in st.session_state:
+    st.session_state.gemini_api_key_mem = get_default_gemini_key()
+
+if "gemini_model_mem" not in st.session_state:
+    st.session_state.gemini_model_mem = "gemini-2.5-flash"
+
+if "scan_memo_missing" not in st.session_state:
+    st.session_state.scan_memo_missing = []
+
+if "scan_memo_returned" not in st.session_state:
+    st.session_state.scan_memo_returned = []
+
+if "scan_memo_matched" not in st.session_state:
+    st.session_state.scan_memo_matched = []
+
+if "active_scan_item_id" not in st.session_state:
+    st.session_state.active_scan_item_id = None
 
 # 1단계: 리그 먼저 선택 + 진행 라운드 입력
 base_competitions = [
@@ -936,12 +981,25 @@ else:
     active_teams = selected_multi_teams if selected_multi_teams else [team_options[0]]
 
 ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
+REASON_OPTIONS = ["부상", "결장의심", "징계/퇴장", "기타"]
 
 
 def clean_team_name(name_str):
     """팀명 저장 시 앞뒤 공백 및 실수로 들어간 특수기호(별표 등) 자동 제거"""
     cleaned = re.sub(r"[⭐★☆🛡️⚪]", "", str(name_str))
     return cleaned.strip()
+
+
+def normalize_en_name(name_str):
+    """악센트·특수문자·대소문자 차이를 무시하고 영문 선수명을 비교하기 위한 정규화"""
+    s = str(name_str or "").strip().lower()
+    char_map = str.maketrans({"đ": "d", "ł": "l", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe"})
+    s = s.translate(char_map)
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^a-z0-9\s]", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
 
 
 def safe_int(val):
@@ -981,7 +1039,6 @@ def translate_player_name_en_to_kr(en_name):
                     ll = p.get("langlinks", [])
                     if ll and ll[0].get("*"):
                         ko_title = ll[0]["*"]
-                        # 뒤에 붙는 '(축구 선수)' 등 괄호 설명 제거
                         ko_clean = re.sub(r"\s*\([^)]*\)$", "", ko_title).strip()
                         if ko_clean:
                             return ko_clean
@@ -1008,6 +1065,237 @@ def translate_player_name_en_to_kr(en_name):
         pass
 
     return ""
+
+
+def analyze_fotmob_screenshot(image_bytes, mime_type, api_key, model_name="gemini-2.5-flash"):
+    """풋몹 '부상 및 출장 정지 선수' 캡처에서 왼쪽(홈) / 오른쪽(원정) 명단을 JSON으로 추출"""
+    b64_img = base64.b64encode(image_bytes).decode("utf-8")
+    prompt = """이 이미지는 축구 사이트(FotMob 등)의 '부상 및 출장 정지 선수' 캡처입니다.
+레이아웃은 왼쪽 열이 홈팀(home), 오른쪽 열이 원정팀(away)입니다.
+이미지의 모든 선수를 빠짐없이 추출해서 마크다운 코드블록 없이 순수 JSON으로만 응답하세요.
+
+규칙:
+1. en_name: 이미지에 적힌 선수 영문 이름 그대로 (악센트·특수문자 유지).
+2. reason: 아이콘과 문구를 기준으로 반드시 아래 4가지 중 하나로만 분류:
+   - 빨간 십자가(+) 아이콘 또는 부상 문구(근육/햄스트링/발목/무릎/타박상/부상 등) -> "부상"
+   - 물음표(?) 아이콘 또는 의심/출전 불투명 문구 -> "결장의심"
+   - 레드카드/옐로카드/출장 정지/징계 문구 -> "징계/퇴장"
+   - 그 외 사유(개인 사유, 대표팀 차출 등) -> "기타"
+3. note: 선수 이름 아래 적힌 상세 사유 및 복귀 예정 시기 전체 (예: "근육 부상 / 1월 2027 초반"). 없으면 "-".
+4. 한쪽 열이 비어 있으면 빈 배열 []로 반환.
+
+응답 JSON 형식:
+{
+  "home": [
+    {"en_name": "Carlos Augusto", "reason": "부상", "note": "근육 부상 / 1월 2027 초반"}
+  ],
+  "away": [
+    {"en_name": "Josip Šutalo", "reason": "부상", "note": "햄스트링 부상 / 1월 2027 초반"}
+  ]
+}"""
+
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {
+                        "inline_data": {
+                            "mime_type": mime_type or "image/png",
+                            "data": b64_img
+                        }
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json"
+        }
+    }
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name.strip()}:generateContent"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key.strip()
+        },
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            res_json = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as he:
+        err_body = he.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"Gemini API 오류 ({he.code}): {err_body[:400]}")
+
+    candidates = res_json.get("candidates", [])
+    if not candidates:
+        raise RuntimeError("이미지 분석 결과를 받지 못했습니다. 다른 캡처로 다시 시도해 주세요.")
+
+    raw_text = "".join(
+        p.get("text", "")
+        for p in candidates[0].get("content", {}).get("parts", [])
+    ).strip()
+    raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
+    raw_text = re.sub(r"\s*```$", "", raw_text)
+
+    parsed = json.loads(raw_text)
+    return {
+        "home": parsed.get("home", []) if isinstance(parsed.get("home"), list) else [],
+        "away": parsed.get("away", []) if isinstance(parsed.get("away"), list) else []
+    }
+
+
+def compare_scan_with_sheet(scan_side_players, team_name, side_label, comp_name):
+    """스캔된 선수 목록과 구글 시트 기존 명단을 대조해 신규/복귀의심/일치로 분류"""
+    existing = []
+    if not df_injuries.empty and team_col_name:
+        sub_df = df_injuries[df_injuries[team_col_name].astype(str).str.strip() == str(team_name).strip()]
+        if comp_name != "전체 보기 (통합)" and league_col_name:
+            sub_df = sub_df[sub_df[league_col_name].astype(str).str.strip() == str(comp_name).strip()]
+
+        for idx, row in sub_df.iterrows():
+            raw_en = str(row.get(en_col_name, "") if en_col_name else "").strip()
+            raw_kr = str(row.get(kr_col_name, "") if kr_col_name else "").strip()
+            existing.append({
+                "idx": idx,
+                "en": raw_en,
+                "en_norm": normalize_en_name(raw_en),
+                "kr": raw_kr
+            })
+
+    missing, matched = [], []
+    matched_indices = set()
+    seen_norms = set()
+
+    for p in scan_side_players:
+        s_en = str(p.get("en_name", "")).strip()
+        s_norm = normalize_en_name(s_en)
+        if not s_en or not s_norm or s_norm in seen_norms:
+            continue
+        seen_norms.add(s_norm)
+
+        s_reason = str(p.get("reason", "부상")).strip()
+        if s_reason not in REASON_OPTIONS:
+            s_reason = "부상"
+        s_note = str(p.get("note", "-")).strip() or "-"
+
+        found_ex = None
+        for ex in existing:
+            if ex["en_norm"] and ex["en_norm"] == s_norm:
+                found_ex = ex
+                break
+
+        if found_ex is not None:
+            matched_indices.add(found_ex["idx"])
+            matched.append({
+                "team": team_name,
+                "side": side_label,
+                "en_name": s_en,
+                "kr_name": found_ex["kr"]
+            })
+        else:
+            missing.append({
+                "id": f"{team_name}__{s_norm}",
+                "team": team_name,
+                "side": side_label,
+                "en_name": s_en,
+                "reason": s_reason,
+                "note": s_note
+            })
+
+    returned_suspect = []
+    for ex in existing:
+        if ex["idx"] not in matched_indices:
+            returned_suspect.append({
+                "idx": ex["idx"],
+                "team": team_name,
+                "side": side_label,
+                "en_name": ex["en"],
+                "kr_name": ex["kr"]
+            })
+
+    return missing, returned_suspect, matched
+
+
+def _load_scanned_player_to_add(item):
+    """스캔 메모장의 선수를 '추가' 탭 입력칸으로 원클릭 복사"""
+    st.session_state["crud_target_team"] = item["team"]
+    st.session_state["crud_active_mode"] = "➕ 추가"
+    st.session_state["p_name_en"] = item["en_name"]
+    st.session_state["p_reason"] = item["reason"] if item["reason"] in REASON_OPTIONS else "부상"
+    st.session_state["p_note"] = item["note"] if item.get("note") else "-"
+    st.session_state["p_start"] = 0
+    st.session_state["p_sub"] = 0
+    st.session_state["p_goals"] = 0
+    st.session_state["p_assists"] = 0
+    st.session_state["active_scan_item_id"] = item["id"]
+
+    if st.session_state.get("saved_auto_kr_opt", True):
+        kr_res = translate_player_name_en_to_kr(item["en_name"])
+        st.session_state["p_name_kr"] = kr_res
+    else:
+        st.session_state["p_name_kr"] = ""
+
+
+def _dismiss_memo_item(item_id):
+    st.session_state.scan_memo_missing = [
+        m for m in st.session_state.scan_memo_missing if m["id"] != item_id
+    ]
+    if st.session_state.get("active_scan_item_id") == item_id:
+        st.session_state.active_scan_item_id = None
+
+
+def _clear_scan_memo():
+    st.session_state.scan_memo_missing = []
+    st.session_state.scan_memo_returned = []
+    st.session_state.scan_memo_matched = []
+    st.session_state.active_scan_item_id = None
+
+
+def _load_returned_player_to_rm(team_name, sheet_idx):
+    st.session_state["crud_target_team"] = team_name
+    st.session_state["crud_active_mode"] = "🗑️ 복귀"
+    st.session_state.pop("sel_remove_player", None)
+    st.session_state["pending_rm_idx"] = sheet_idx
+
+
+def render_scan_memo_bar(key_prefix="bar"):
+    """신규 대기 선수를 어디서든 클릭 한 번으로 불러오는 메모장"""
+    memo_list = st.session_state.get("scan_memo_missing", [])
+    if not memo_list:
+        return
+
+    with st.container(border=True):
+        h1, h2 = st.columns([2.2, 0.9])
+        h1.markdown(f"**📌 스캔 대기 메모장 ({len(memo_list)}명 남음)**")
+        h2.button("전체 비우기", key=f"{key_prefix}_clear_memo", on_click=_clear_scan_memo, use_container_width=True)
+
+        for i, item in enumerate(memo_list):
+            c_txt, c_load, c_del = st.columns([2.1, 1.0, 0.45])
+            c_txt.markdown(
+                f"<div style='font-size:12px; line-height:1.35; padding-top:4px;'>"
+                f"<b>[{item['team']}]</b> {item['en_name']}<br>"
+                f"<span style='color:#94a3b8;'>{item['reason']} · {item['note']}</span></div>",
+                unsafe_allow_html=True
+            )
+            c_load.button(
+                "📝 불러오기",
+                key=f"{key_prefix}_load_{i}_{item['id']}",
+                on_click=_load_scanned_player_to_add,
+                args=(item,),
+                use_container_width=True
+            )
+            c_del.button(
+                "✖",
+                key=f"{key_prefix}_del_{i}_{item['id']}",
+                on_click=_dismiss_memo_item,
+                args=(item["id"],),
+                use_container_width=True
+            )
 
 
 def calculate_player_role(start_cnt, sub_cnt, total_rounds, is_u21=False):
@@ -1057,13 +1345,26 @@ def render_crud_panel(target_team):
 
     crud_mode = st.radio(
         "작업 메뉴 선택",
-        ["➕ 추가", "✏️ 수정", "🗑️ 복귀", "⚡ 복제", "🔄 등급갱신"],
+        ["➕ 추가", "✏️ 수정", "🗑️ 복귀", "⚡ 복제", "🔄 등급갱신", "📸 사진스캔"],
         horizontal=True,
         key="crud_active_mode",
         label_visibility="collapsed"
     )
 
     if crud_mode == "➕ 추가":
+        # 스캔 대기 선수가 있으면 입력칸 바로 위에 표시 (클릭 한 번으로 연속 등록)
+        render_scan_memo_bar(key_prefix="add_top")
+
+        # 경고 없이 session_state 기본값 초기화
+        st.session_state.setdefault("p_name_en", "")
+        st.session_state.setdefault("p_name_kr", "")
+        st.session_state.setdefault("p_start", 0)
+        st.session_state.setdefault("p_sub", 0)
+        st.session_state.setdefault("p_goals", 0)
+        st.session_state.setdefault("p_assists", 0)
+        st.session_state.setdefault("p_reason", "부상")
+        st.session_state.setdefault("p_note", "-")
+
         f_s1, f_s2 = st.columns([0.8, 1.4])
 
         def _sync_season():
@@ -1090,24 +1391,38 @@ def render_crud_panel(target_team):
         add_team = st.text_input("팀명 (자동 정제됨)", value=target_team, key=f"add_inj_team_{target_team}")
 
         # 영문명 -> 한글명 자동변환 체크박스 & 수동 변환 버튼
+        def _sync_auto_kr_opt():
+            st.session_state["saved_auto_kr_opt"] = st.session_state.get("auto_kr_name_chk", True)
+
         tr_c1, tr_c2 = st.columns([1.5, 0.7])
-        auto_tr_kr = tr_c1.checkbox("🔤 영문→한글 자동변환 (체크 유지)", value=True, key="auto_kr_name_chk")
+        tr_c1.checkbox(
+            "🔤 영문→한글 자동변환 (체크 유지)",
+            value=st.session_state["saved_auto_kr_opt"],
+            key="auto_kr_name_chk",
+            on_change=_sync_auto_kr_opt
+        )
 
         def _auto_fill_kr_name():
-            if st.session_state.get("auto_kr_name_chk", True):
+            if st.session_state.get("saved_auto_kr_opt", True):
                 en_val = st.session_state.get("p_name_en", "").strip()
                 if en_val:
                     kr_res = translate_player_name_en_to_kr(en_val)
                     if kr_res:
                         st.session_state["p_name_kr"] = kr_res
 
-        if tr_c2.button("🔍 한글 변환", use_container_width=True, help="영문명을 바탕으로 한글명을 수동으로 다시 검색합니다."):
+        def _manual_fill_kr_name():
             en_val = st.session_state.get("p_name_en", "").strip()
             if en_val:
                 kr_res = translate_player_name_en_to_kr(en_val)
                 if kr_res:
                     st.session_state["p_name_kr"] = kr_res
-                    st.rerun()
+
+        tr_c2.button(
+            "🔍 한글 변환",
+            use_container_width=True,
+            on_click=_manual_fill_kr_name,
+            help="영문명을 바탕으로 한글명을 다시 검색합니다."
+        )
 
         f1, f2, f3 = st.columns([1.2, 1.2, 0.8])
         p_name_en = f1.text_input("선수 영문명", placeholder="Lucas Paquetá", key="p_name_en", on_change=_auto_fill_kr_name)
@@ -1115,10 +1430,10 @@ def render_crud_panel(target_team):
         p_pos = f3.selectbox("포지션", ["FW", "MF", "DF", "GK"], key="p_pos")
 
         f4, f5, f6, f7 = st.columns(4)
-        p_start = f4.number_input("선발", min_value=0, value=0, key="p_start")
-        p_sub = f5.number_input("교체", min_value=0, value=0, key="p_sub")
-        p_goals = f6.number_input("골", min_value=0, value=0, key="p_goals")
-        p_assists = f7.number_input("도움", min_value=0, value=0, key="p_assists")
+        p_start = f4.number_input("선발", min_value=0, key="p_start")
+        p_sub = f5.number_input("교체", min_value=0, key="p_sub")
+        p_goals = f6.number_input("골", min_value=0, key="p_goals")
+        p_assists = f7.number_input("도움", min_value=0, key="p_assists")
 
         # 등급 자동 계산기
         u21_c1, u21_c2 = st.columns([1.1, 1.1])
@@ -1133,8 +1448,8 @@ def render_crud_panel(target_team):
         else:
             p_role = f8.selectbox("팀 내 역할 (수동)", ROLE_OPTIONS, index=0, key="p_role_manual")
 
-        p_reason = f9.selectbox("결장 사유", ["부상", "결장의심", "징계/퇴장", "기타"], key="p_reason")
-        p_note = st.text_input("특이사항", value="-", placeholder="예: 복귀 예정 10월", key="p_note")
+        p_reason = f9.selectbox("결장 사유", REASON_OPTIONS, key="p_reason")
+        p_note = st.text_input("특이사항", placeholder="예: 복귀 예정 10월", key="p_note")
 
         if st.button("💾 구글 시트에 저장", type="primary", use_container_width=True):
             safe_team = clean_team_name(add_team)
@@ -1158,7 +1473,18 @@ def render_crud_panel(target_team):
                         ws_inj.append_row(new_row, value_input_option="USER_ENTERED")
                         time.sleep(0.3)
                         st.cache_data.clear()
-                        for reset_k in ["p_name_en", "p_name_kr", "p_start", "p_sub", "p_goals", "p_assists", "p_note"]:
+
+                        # 스캔 대기 메모장에서 방금 저장한 선수 자동 제거
+                        saved_norm = normalize_en_name(p_name_en)
+                        active_id = st.session_state.get("active_scan_item_id")
+                        st.session_state.scan_memo_missing = [
+                            m for m in st.session_state.scan_memo_missing
+                            if m["id"] != active_id
+                            and not (m["team"] == safe_team and normalize_en_name(m["en_name"]) == saved_norm and saved_norm != "")
+                        ]
+                        st.session_state.active_scan_item_id = None
+
+                        for reset_k in ["p_name_en", "p_name_kr", "p_start", "p_sub", "p_goals", "p_assists", "p_reason", "p_note"]:
                             st.session_state.pop(reset_k, None)
                         st.success(f"🎉 [{safe_team}] {p_name_kr or p_name_en} 저장 완료!")
                         st.rerun()
@@ -1232,9 +1558,8 @@ def render_crud_panel(target_team):
                 else:
                     e_role = er_col1.selectbox("역할", dynamic_role_options, index=dynamic_role_options.index(curr_role), key=f"edit_role_{sel_idx}")
 
-                reason_list = ["부상", "결장의심", "징계/퇴장", "기타"]
                 curr_reason = str(target_row_data.get("결장사유", target_row_data.get("사유", target_row_data.get(df_injuries.columns[11], "부상"))))
-                e_reason = er_col2.selectbox("결장 사유", reason_list, index=reason_list.index(curr_reason) if curr_reason in reason_list else 0, key=f"edit_reason_{sel_idx}")
+                e_reason = er_col2.selectbox("결장 사유", REASON_OPTIONS, index=REASON_OPTIONS.index(curr_reason) if curr_reason in REASON_OPTIONS else 0, key=f"edit_reason_{sel_idx}")
                 e_note = st.text_input("특이사항", value=str(target_row_data.get("특이사항", target_row_data.get(df_injuries.columns[12], "-"))), key=f"edit_note_{sel_idx}")
 
                 if st.button("🔄 정보 갱신하기", type="primary", use_container_width=True):
@@ -1278,7 +1603,21 @@ def render_crud_panel(target_team):
                     name_display = f"[{lg_tag}] {kr} ({en})" if kr and en else f"[{lg_tag}] {kr or en}"
                     player_options.append((idx, name_display, kr, en))
 
-                sel_player_to_remove = st.selectbox("복귀한 선수 선택", player_options, format_func=lambda x: x[1], key="sel_remove_player")
+                default_rm_idx = 0
+                pending_rm = st.session_state.pop("pending_rm_idx", None)
+                if pending_rm is not None:
+                    for opt_i, opt in enumerate(player_options):
+                        if opt[0] == pending_rm:
+                            default_rm_idx = opt_i
+                            break
+
+                sel_player_to_remove = st.selectbox(
+                    "복귀한 선수 선택",
+                    player_options,
+                    index=default_rm_idx,
+                    format_func=lambda x: x[1],
+                    key="sel_remove_player"
+                )
                 del_all_comps = st.checkbox("모든 대회(리그+챔스 등)에서 한 번에 복귀(삭제)", value=True)
 
                 if st.button("🚀 복귀 완료 (삭제)", type="primary", use_container_width=True):
@@ -1303,6 +1642,13 @@ def render_crud_panel(target_team):
                                     ws_inj.delete_rows(sel_player_to_remove[0] + 2)
                                 time.sleep(0.3)
                                 st.cache_data.clear()
+
+                                # 복귀 의심 목록에서도 자동 제거
+                                rm_norm = normalize_en_name(sel_player_to_remove[3])
+                                st.session_state.scan_memo_returned = [
+                                    r for r in st.session_state.scan_memo_returned
+                                    if not (r["team"] == target_team and (r["idx"] == sel_player_to_remove[0] or (rm_norm and normalize_en_name(r["en_name"]) == rm_norm)))
+                                ]
                                 st.success(f"🎉 [{sel_player_to_remove[1]}] 복귀 처리 완료!")
                                 st.rerun()
                             except Exception as e:
@@ -1387,7 +1733,7 @@ def render_crud_panel(target_team):
             batch_updates = []
 
             role_col_idx = df_injuries.columns.get_loc("역할") if "역할" in df_injuries.columns else 10
-            role_col_letter = chr(65 + role_col_idx)  # 기본 K열
+            role_col_letter = chr(65 + role_col_idx)
 
             for idx, row in target_df.iterrows():
                 s_val = safe_int(row.get("선발", row.get(df_injuries.columns[6], 0)))
@@ -1437,6 +1783,124 @@ def render_crud_panel(target_team):
             st.info("시트에 등록된 데이터가 없습니다.")
 
         render_role_criteria_box()
+
+    elif crud_mode == "📸 사진스캔":
+        st.caption(f"풋몹 '부상 및 출장 정지 선수' 캡처를 올리면 **[{selected_comp}]** 시트 명단과 자동 대조합니다.")
+
+        with st.expander("⚙️ Gemini API / 모델 설정", expanded=(not bool(st.session_state.gemini_api_key_mem))):
+            api_input = st.text_input(
+                "Gemini API Key",
+                value=st.session_state.gemini_api_key_mem,
+                type="password",
+                placeholder="AIza... (Secrets에 GEMINI_API_KEY 등록 시 자동 입력됨)",
+                key="gemini_api_key_input"
+            )
+            st.session_state.gemini_api_key_mem = api_input.strip()
+
+            model_input = st.text_input(
+                "모델명 (오류 시 본인 계정 지원 모델명으로 변경)",
+                value=st.session_state.gemini_model_mem,
+                key="gemini_model_input"
+            )
+            if model_input.strip():
+                st.session_state.gemini_model_mem = model_input.strip()
+
+        scan_team_choices = ["(선택 안 함)"] + team_options
+        def_home_team = active_teams[0] if len(active_teams) >= 1 and active_teams[0] in scan_team_choices else "(선택 안 함)"
+        def_away_team = active_teams[1] if len(active_teams) >= 2 and active_teams[1] in scan_team_choices else "(선택 안 함)"
+
+        sc_t1, sc_t2 = st.columns(2)
+        scan_home_team = sc_t1.selectbox(
+            "🏠 사진 왼쪽 팀 (홈)",
+            scan_team_choices,
+            index=scan_team_choices.index(def_home_team),
+            key="scan_home_team_sel"
+        )
+        scan_away_team = sc_t2.selectbox(
+            "✈️ 사진 오른쪽 팀 (원정)",
+            scan_team_choices,
+            index=scan_team_choices.index(def_away_team),
+            key="scan_away_team_sel"
+        )
+
+        uploaded_img = st.file_uploader(
+            "풋몹 부상자 캡처 업로드 (PNG / JPG / WEBP)",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="fotmob_scan_uploader"
+        )
+
+        if uploaded_img is not None:
+            st.image(uploaded_img, use_container_width=True)
+
+        if st.button("🔍 사진 분석 & 시트와 대조하기", type="primary", use_container_width=True):
+            if not st.session_state.gemini_api_key_mem:
+                st.warning("위 [⚙️ Gemini API / 모델 설정]에 Gemini API 키를 입력해 주세요.")
+            elif uploaded_img is None:
+                st.warning("먼저 캡처 이미지를 업로드해 주세요.")
+            elif scan_home_team == "(선택 안 함)" and scan_away_team == "(선택 안 함)":
+                st.warning("대조할 홈팀 또는 원정팀을 최소 1개 이상 선택해 주세요.")
+            elif scan_home_team == scan_away_team:
+                st.warning("홈팀과 원정팀이 같습니다. 서로 다른 팀을 선택하거나 한쪽을 '(선택 안 함)'으로 두세요.")
+            else:
+                with st.spinner("사진에서 선수 명단을 추출하고 시트와 대조 중..."):
+                    try:
+                        parsed = analyze_fotmob_screenshot(
+                            uploaded_img.getvalue(),
+                            uploaded_img.type or "image/png",
+                            st.session_state.gemini_api_key_mem,
+                            model_name=st.session_state.gemini_model_mem
+                        )
+
+                        all_missing, all_returned, all_matched = [], [], []
+
+                        if scan_home_team != "(선택 안 함)":
+                            m_h, r_h, ok_h = compare_scan_with_sheet(parsed["home"], scan_home_team, "홈", selected_comp)
+                            all_missing.extend(m_h)
+                            all_returned.extend(r_h)
+                            all_matched.extend(ok_h)
+
+                        if scan_away_team != "(선택 안 함)":
+                            m_a, r_a, ok_a = compare_scan_with_sheet(parsed["away"], scan_away_team, "원정", selected_comp)
+                            all_missing.extend(m_a)
+                            all_returned.extend(r_a)
+                            all_matched.extend(ok_a)
+
+                        st.session_state.scan_memo_missing = all_missing
+                        st.session_state.scan_memo_returned = all_returned
+                        st.session_state.scan_memo_matched = all_matched
+                        st.session_state.active_scan_item_id = None
+
+                        st.success(
+                            f"분석 완료! 신규 누락 **{len(all_missing)}명** · 복귀 의심 **{len(all_returned)}명** · 일치 **{len(all_matched)}명**"
+                        )
+                    except Exception as e:
+                        st.error(f"스캔 실패: {e}")
+
+        # 1) 시트에 없는 신규 선수 (대기 메모장)
+        render_scan_memo_bar(key_prefix="scan_tab")
+
+        # 2) 복귀 의심 선수 (시트엔 있는데 사진엔 없음)
+        ret_list = st.session_state.get("scan_memo_returned", [])
+        if ret_list:
+            with st.container(border=True):
+                st.markdown(f"**✅ 복귀 의심 ({len(ret_list)}명 — 시트엔 있으나 사진에 없음)**")
+                for ri, r_item in enumerate(ret_list):
+                    rc1, rc2 = st.columns([2.2, 1.0])
+                    disp_name = f"{r_item['kr_name']} ({r_item['en_name']})" if r_item['kr_name'] and r_item['en_name'] else (r_item['kr_name'] or r_item['en_name'])
+                    rc1.markdown(f"<div style='font-size:12px; padding-top:6px;'><b>[{r_item['team']}]</b> {disp_name}</div>", unsafe_allow_html=True)
+                    rc2.button(
+                        "🗑️ 복귀창 열기",
+                        key=f"ret_open_{ri}_{r_item['team']}_{r_item['idx']}",
+                        on_click=_load_returned_player_to_rm,
+                        args=(r_item["team"], r_item["idx"]),
+                        use_container_width=True
+                    )
+
+        # 3) 이미 등록된 일치 선수
+        ok_list = st.session_state.get("scan_memo_matched", [])
+        if ok_list:
+            matched_summary = ", ".join([f"[{x['team']}] {x['kr_name'] or x['en_name']}" for x in ok_list])
+            st.caption(f"✔️ 이미 시트에 등록됨 ({len(ok_list)}명): {matched_summary}")
 
 st.markdown("---")
 # =========================================================
