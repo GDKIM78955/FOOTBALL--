@@ -745,6 +745,7 @@ import urllib.error
 import base64
 import unicodedata
 import hashlib
+import concurrent.futures
 
 
 def get_col_name(df, candidates, fallback_idx):
@@ -822,13 +823,19 @@ if "gemini_auto_mode" not in st.session_state:
     st.session_state.gemini_auto_mode = True
 
 if "gemini_model_mem" not in st.session_state:
-    st.session_state.gemini_model_mem = ""  # 빈 값이면 자동 우선순위 사용
+    st.session_state.gemini_model_mem = ""
 
 if "gemini_last_ok_model" not in st.session_state:
     st.session_state.gemini_last_ok_model = ""
 
 if "gemini_last_ok_sec" not in st.session_state:
     st.session_state.gemini_last_ok_sec = None
+
+if "gemini_ok_models_order" not in st.session_state:
+    st.session_state.gemini_ok_models_order = []
+
+if "gemini_failed_models" not in st.session_state:
+    st.session_state.gemini_failed_models = []
 
 if "gemini_speed_results" not in st.session_state:
     st.session_state.gemini_speed_results = []
@@ -1175,47 +1182,129 @@ def get_cached_gemini_models(api_key, force_refresh=False):
     return models
 
 
-def benchmark_gemini_models(api_key, candidate_models, max_test=4):
-    """상위 후보 모델들의 실제 응답 속도를 측정해 가장 빠른 정상 모델 반환"""
-    results = []
-    targets = candidate_models[:max_test]
+def select_diverse_benchmark_candidates(models, limit=15):
+    """특정 버전대만 쏠리지 않도록 2.5 / 3.x / 2.0 / flash-lite / pro를 고르게 선정"""
+    if len(models) <= limit:
+        return list(models)
+
+    buckets = {
+        "2.5_flash": [],
+        "2.5_lite": [],
+        "3_flash": [],
+        "3_lite": [],
+        "2.0_flash": [],
+        "pro": [],
+        "etc": []
+    }
+    for m in models:
+        ln = m.lower()
+        if "2.5" in ln and "flash-lite" in ln:
+            buckets["2.5_lite"].append(m)
+        elif "2.5" in ln and "flash" in ln:
+            buckets["2.5_flash"].append(m)
+        elif "gemini-3" in ln and "flash-lite" in ln:
+            buckets["3_lite"].append(m)
+        elif "gemini-3" in ln and "flash" in ln:
+            buckets["3_flash"].append(m)
+        elif "2.0" in ln and "flash" in ln:
+            buckets["2.0_flash"].append(m)
+        elif "pro" in ln:
+            buckets["pro"].append(m)
+        else:
+            buckets["etc"].append(m)
+
+    picked = []
+    seen = set()
+    order = ["2.5_flash", "2.5_lite", "3_flash", "3_lite", "2.0_flash", "pro", "etc"]
+    idx = 0
+    while len(picked) < limit:
+        added_any = False
+        for k in order:
+            if idx < len(buckets[k]):
+                cand = buckets[k][idx]
+                if cand not in seen:
+                    seen.add(cand)
+                    picked.append(cand)
+                    added_any = True
+                    if len(picked) >= limit:
+                        break
+        if not added_any:
+            break
+        idx += 1
+    return picked
+
+
+def benchmark_gemini_models(api_key, candidate_models, max_test=15):
+    """세대/등급별로 고르게 뽑은 후보 모델들의 응답 속도를 병렬 측정"""
+    targets = select_diverse_benchmark_candidates(candidate_models, limit=max_test)
     payload = {
         "contents": [{"parts": [{"text": "Reply OK"}]}],
-        "generationConfig": {"temperature": 0, "maxOutputTokens": 64}
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 32}
     }
     body = json.dumps(payload).encode("utf-8")
+    clean_key = api_key.strip()
 
-    for m_name in targets:
+    def _ping_one(m_name):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent"
         req = urllib.request.Request(
             url,
             data=body,
             headers={
                 "Content-Type": "application/json",
-                "x-goog-api-key": api_key.strip()
+                "x-goog-api-key": clean_key
             },
             method="POST"
         )
         t0 = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=12) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 elapsed = time.perf_counter() - t0
                 if data.get("candidates"):
-                    results.append({"모델명": m_name, "상태": "정상", "속도(초)": round(elapsed, 2)})
-                else:
-                    results.append({"모델명": m_name, "상태": "응답없음", "속도(초)": None})
+                    return {"ok": True, "auth_err": "", "모델명": m_name, "상태": "✅ 정상", "속도(초)": round(elapsed, 2)}
+                return {"ok": False, "auth_err": "", "모델명": m_name, "상태": "응답없음", "속도(초)": None}
         except urllib.error.HTTPError as he:
             if he.code in (401, 403):
-                raise RuntimeError(f"API 키 인증/권한 오류 ({he.code}). Gemini API 키를 확인해 주세요.")
-            results.append({"모델명": m_name, "상태": f"오류 {he.code}", "속도(초)": None})
+                return {"ok": False, "auth_err": f"API 키 인증/권한 오류 ({he.code})", "모델명": m_name, "상태": f"인증오류 {he.code}", "속도(초)": None}
+            return {"ok": False, "auth_err": "", "모델명": m_name, "상태": f"오류 {he.code}", "속도(초)": None}
         except Exception:
-            results.append({"모델명": m_name, "상태": "지연/실패", "속도(초)": None})
+            return {"ok": False, "auth_err": "", "모델명": m_name, "상태": "지연/시간초과", "속도(초)": None}
 
-    ok_items = [r for r in results if r["상태"] == "정상" and r["속도(초)"] is not None]
+    raw_results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(targets)))) as ex:
+        futs = [ex.submit(_ping_one, m) for m in targets]
+        for f in futs:
+            raw_results.append(f.result())
+
+    for r in raw_results:
+        if r["auth_err"]:
+            raise RuntimeError(f"{r['auth_err']}. Gemini API 키를 확인해 주세요.")
+
+    ok_items = [r for r in raw_results if r["ok"]]
+    err_items = [r for r in raw_results if not r["ok"]]
     ok_items.sort(key=lambda x: x["속도(초)"])
+
+    ok_models_ordered = [r["모델명"] for r in ok_items]
+    failed_models = [r["모델명"] for r in err_items]
+
+    display_rows = []
+    for idx_ok, r in enumerate(ok_items):
+        display_rows.append({
+            "선택": "⭐ 사용중" if idx_ok == 0 else f"{idx_ok + 1}순위",
+            "모델명": r["모델명"],
+            "상태": r["상태"],
+            "속도(초)": r["속도(초)"]
+        })
+    for r in err_items:
+        display_rows.append({
+            "선택": "-",
+            "모델명": r["모델명"],
+            "상태": r["상태"],
+            "속도(초)": None
+        })
+
     fastest = ok_items[0] if ok_items else None
-    return results, fastest
+    return display_rows, ok_models_ordered, failed_models, fastest
 
 
 def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_json_mime=True):
@@ -1276,7 +1365,7 @@ def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_js
         method="POST"
     )
     t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=25) as resp:
+    with urllib.request.urlopen(req, timeout=18) as resp:
         res_json = json.loads(resp.read().decode("utf-8"))
     elapsed = time.perf_counter() - t0
 
@@ -1298,39 +1387,44 @@ def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_js
     }, elapsed
 
 
-def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_models, max_attempts=6):
+def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_models, max_attempts=10):
     """후보 모델 순서대로 시도하고 오류(404/429/500/503/지연 등) 시 자동 전환"""
     models_to_try = list(dict.fromkeys([m.strip() for m in candidate_models if str(m).strip()]))[:max_attempts]
     if not models_to_try:
         raise RuntimeError("시도할 Gemini 모델 목록이 비어 있습니다. API 키와 모델 설정을 확인해 주세요.")
 
     tried_logs = []
+    failed_names = []
     for m_name in models_to_try:
         try:
             parsed, elapsed = _call_gemini_fotmob_once(image_bytes, mime_type, api_key, m_name, use_json_mime=True)
-            return parsed, m_name, elapsed, tried_logs
+            return parsed, m_name, elapsed, tried_logs, failed_names
         except urllib.error.HTTPError as he:
             err_body = he.read().decode("utf-8", errors="ignore")
             if he.code in (401, 403):
                 raise RuntimeError(f"Gemini API 키 인증/권한 오류 ({he.code}): {err_body[:300]}")
-            # JSON 모드 미지원 모델일 경우 한 번만 일반 텍스트 모드로 재시도
             if he.code == 400 and ("json" in err_body.lower() or "mime" in err_body.lower()):
                 try:
                     parsed, elapsed = _call_gemini_fotmob_once(image_bytes, mime_type, api_key, m_name, use_json_mime=False)
-                    return parsed, m_name, elapsed, tried_logs
+                    return parsed, m_name, elapsed, tried_logs, failed_names
                 except urllib.error.HTTPError as he2:
                     tried_logs.append(f"{m_name}(HTTP {he2.code})")
+                    failed_names.append(m_name)
                     continue
                 except Exception:
                     tried_logs.append(f"{m_name}(응답파싱실패)")
+                    failed_names.append(m_name)
                     continue
             tried_logs.append(f"{m_name}(HTTP {he.code})")
+            failed_names.append(m_name)
             continue
         except (urllib.error.URLError, TimeoutError):
             tried_logs.append(f"{m_name}(시간초과/연결오류)")
+            failed_names.append(m_name)
             continue
         except (json.JSONDecodeError, ValueError):
             tried_logs.append(f"{m_name}(형식오류)")
+            failed_names.append(m_name)
             continue
 
     raise RuntimeError(f"모든 후보 모델 호출 실패: {', '.join(tried_logs)}")
@@ -1977,37 +2071,56 @@ def render_crud_panel(target_team):
                 model_fetch_err = str(me)
 
         # 현재 자동 선택 상태 & 원클릭 속도 체크 바
-        ms_c1, ms_c2 = st.columns([2.2, 1.0])
+        ms_c1, ms_c2 = st.columns([2.1, 1.1])
         if st.session_state.gemini_last_ok_model:
             sec_txt = f" ({st.session_state.gemini_last_ok_sec:.2f}초)" if st.session_state.gemini_last_ok_sec is not None else ""
-            status_line = f"🤖 자동 전환 **{'ON' if st.session_state.gemini_auto_mode else 'OFF'}** · 최근 정상: `{st.session_state.gemini_last_ok_model}`{sec_txt}"
+            ms_c1.success(f"🤖 사용 모델: **{st.session_state.gemini_last_ok_model}**{sec_txt}")
         elif available_models:
-            status_line = f"🤖 자동 전환 **{'ON' if st.session_state.gemini_auto_mode else 'OFF'}** · 추천 1순위: `{available_models[0]}` (총 {len(available_models)}개)"
+            ms_c1.info(f"🤖 지원 모델 {len(available_models)}개 확인됨 · 우측 **[⚡ 속도 체크]**를 눌러 빠른 모델을 자동 선택하세요.")
         else:
-            status_line = "🤖 지원 모델 목록 대기 중 (API 키를 확인하세요)"
-        ms_c1.caption(status_line)
+            ms_c1.caption("🤖 지원 모델 목록 대기 중 (API 키를 확인하세요)")
 
-        if ms_c2.button("⚡ 속도 체크", key="gemini_speed_test_btn", use_container_width=True, help="상위 후보 모델의 응답 속도를 측정해 가장 빠른 모델을 자동 선택합니다."):
+        if ms_c2.button("⚡ 속도 체크", key="gemini_speed_test_btn", use_container_width=True, help="전 세대 대표 모델(최대 15개)의 응답 속도를 동시에 측정해 가장 빠른 정상 모델을 선택합니다."):
             if not st.session_state.gemini_api_key_mem:
                 st.warning("먼저 아래 설정에 Gemini API 키를 입력해 주세요.")
             else:
-                with st.spinner("지원 모델 응답 속도 측정 중..."):
+                with st.spinner("전 세대 지원 모델 응답 속도 동시 측정 중 (약 3~10초)..."):
                     try:
                         models_now = get_cached_gemini_models(st.session_state.gemini_api_key_mem, force_refresh=True)
                         if not models_now:
                             st.warning("사용 가능한 Gemini 모델을 찾지 못했습니다.")
                         else:
-                            spd_rows, fastest = benchmark_gemini_models(st.session_state.gemini_api_key_mem, models_now, max_test=4)
+                            spd_rows, ok_order, failed_list, fastest = benchmark_gemini_models(
+                                st.session_state.gemini_api_key_mem,
+                                models_now,
+                                max_test=15
+                            )
                             st.session_state.gemini_speed_results = spd_rows
+                            st.session_state.gemini_ok_models_order = ok_order
+                            st.session_state.gemini_failed_models = failed_list
                             if fastest:
                                 st.session_state.gemini_last_ok_model = fastest["모델명"]
                                 st.session_state.gemini_last_ok_sec = fastest["속도(초)"]
-                                st.rerun()
+                            else:
+                                st.session_state.gemini_last_ok_model = ""
+                                st.session_state.gemini_last_ok_sec = None
+                            st.rerun()
                     except Exception as se:
                         st.error(f"속도 체크 실패: {se}")
 
         if st.session_state.gemini_speed_results:
-            st.dataframe(pd.DataFrame(st.session_state.gemini_speed_results), use_container_width=True, hide_index=True)
+            ok_cnt = sum(1 for r in st.session_state.gemini_speed_results if r.get("상태") == "✅ 정상")
+            err_cnt = len(st.session_state.gemini_speed_results) - ok_cnt
+            if ok_cnt == 0:
+                st.error(f"⚠️ 테스트한 {len(st.session_state.gemini_speed_results)}개 모델이 모두 오류/지연 상태입니다. 잠시 후 다시 시도하거나 API 키 할당량을 확인해 주세요.")
+            else:
+                st.caption(f"📊 속도 측정 결과 — 정상 **{ok_cnt}개** · 오류/지연 **{err_cnt}개** (빠른 순 정렬)")
+            st.dataframe(
+                pd.DataFrame(st.session_state.gemini_speed_results),
+                use_container_width=True,
+                hide_index=True,
+                height=min(240, 42 + len(st.session_state.gemini_speed_results) * 35)
+            )
 
         if model_fetch_err:
             st.caption(f"⚠️ 모델 목록 조회 실패: {model_fetch_err}")
@@ -2032,7 +2145,7 @@ def render_crud_panel(target_team):
                 on_change=_sync_auto_model
             )
 
-            auto_label = "⚡ 자동 선택 (추천/최근 빠른 모델 우선)"
+            auto_label = "⚡ 자동 선택 (속도 체크 1순위 / 빠른 모델 우선)"
             sel_options = [auto_label] + available_models
             curr_pref = st.session_state.gemini_model_mem if st.session_state.gemini_model_mem in available_models else auto_label
             pm_c1, pm_c2 = st.columns([2.2, 0.9])
@@ -2050,6 +2163,8 @@ def render_crud_panel(target_team):
                     try:
                         get_cached_gemini_models(st.session_state.gemini_api_key_mem, force_refresh=True)
                         st.session_state.gemini_speed_results = []
+                        st.session_state.gemini_ok_models_order = []
+                        st.session_state.gemini_failed_models = []
                         st.rerun()
                     except Exception as re_err:
                         st.error(f"갱신 실패: {re_err}")
@@ -2101,25 +2216,43 @@ def render_crud_panel(target_team):
                                 models_for_call = []
 
                         if st.session_state.gemini_auto_mode:
+                            failed_set = set(st.session_state.get("gemini_failed_models", []))
                             ordered_candidates = []
-                            if st.session_state.gemini_last_ok_model and st.session_state.gemini_last_ok_model in models_for_call:
-                                ordered_candidates.append(st.session_state.gemini_last_ok_model)
                             if st.session_state.gemini_model_mem:
                                 ordered_candidates.append(st.session_state.gemini_model_mem)
-                            ordered_candidates.extend(models_for_call)
+                            if st.session_state.gemini_last_ok_model and st.session_state.gemini_last_ok_model in models_for_call:
+                                ordered_candidates.append(st.session_state.gemini_last_ok_model)
+                            for m_ok in st.session_state.get("gemini_ok_models_order", []):
+                                if m_ok in models_for_call:
+                                    ordered_candidates.append(m_ok)
+                            # 아직 실패 기록 없는 전 세대 대표 모델 우선 추가
+                            diverse_rest = select_diverse_benchmark_candidates(models_for_call, limit=15)
+                            for m_cand in diverse_rest + models_for_call:
+                                if m_cand not in failed_set:
+                                    ordered_candidates.append(m_cand)
+                            # 실패 기록 모델은 최후순위로 배치
+                            for m_cand in models_for_call:
+                                if m_cand in failed_set:
+                                    ordered_candidates.append(m_cand)
                         else:
-                            single = st.session_state.gemini_model_mem or (models_for_call[0] if models_for_call else "")
+                            single = st.session_state.gemini_model_mem or st.session_state.gemini_last_ok_model or (models_for_call[0] if models_for_call else "")
                             ordered_candidates = [single] if single else []
 
-                        parsed, used_model, elapsed_sec, tried_logs = analyze_fotmob_screenshot_auto(
+                        parsed, used_model, elapsed_sec, tried_logs, new_failed = analyze_fotmob_screenshot_auto(
                             uploaded_img.getvalue(),
                             uploaded_img.type or "image/png",
                             st.session_state.gemini_api_key_mem,
                             ordered_candidates,
-                            max_attempts=6 if st.session_state.gemini_auto_mode else 1
+                            max_attempts=10 if st.session_state.gemini_auto_mode else 1
                         )
                         st.session_state.gemini_last_ok_model = used_model
                         st.session_state.gemini_last_ok_sec = round(elapsed_sec, 2)
+                        if new_failed:
+                            cur_failed = list(st.session_state.get("gemini_failed_models", []))
+                            for nf in new_failed:
+                                if nf not in cur_failed:
+                                    cur_failed.append(nf)
+                            st.session_state.gemini_failed_models = cur_failed
 
                         all_missing, all_returned, all_matched = [], [], []
 
