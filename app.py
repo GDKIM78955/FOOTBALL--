@@ -766,244 +766,6 @@ def get_default_gemini_key():
         return ""
 
 
-team_col_name = get_col_name(df_injuries, ["팀명"], 2)
-league_col_name = get_col_name(df_injuries, ["리그명"], 1)
-en_col_name = get_col_name(df_injuries, ["선수영문명", "영문명"], 3)
-kr_col_name = get_col_name(df_injuries, ["선수한글명", "한글명"], 4)
-
-all_known_teams = set()
-if not df_injuries.empty and team_col_name:
-    all_known_teams.update(df_injuries[team_col_name].dropna().unique())
-if not df_stats_red.empty:
-    for col_cand in ["홈팀", "Home"]:
-        if col_cand in df_stats_red.columns:
-            all_known_teams.update(df_stats_red[col_cand].dropna().unique())
-            break
-    for col_cand in ["원정팀", "Away"]:
-        if col_cand in df_stats_red.columns:
-            all_known_teams.update(df_stats_red[col_cand].dropna().unique())
-            break
-if logo_map:
-    all_known_teams.update(logo_map.keys())
-all_known_teams.update(["웨스트햄", "리버풀", "맨체스터시티", "아스날", "첼시", "토트넘", "맨체스터유나이티드", "뉴캐슬", "아스톤빌라", "브라이튼"])
-all_team_options = sorted([str(t).strip() for t in all_known_teams if str(t).strip() and str(t).strip() != "nan"])
-
-matched_teams = [t for t in all_team_options if find_team_logo_id(t, logo_map)]
-unmatched_teams = [t for t in all_team_options if not find_team_logo_id(t, logo_map)]
-
-with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이브 총 {len(logo_map)}개 / 매칭 {len(matched_teams)}개, 미등록 {len(unmatched_teams)}개)", expanded=False):
-    st.caption("새 팀이 생기면 구글 드라이브 로고 폴더에 `한글팀명.png` (또는 `.jpg`) 파일을 넣은 뒤 왼쪽 사이드바의 [🔄 새 로고 파일 새로고침]을 누르세요.")
-    l_col1, l_col2 = st.columns(2)
-    with l_col1:
-        st.markdown(f"**✅ 로고 적용 완료 팀 ({len(matched_teams)}개)**")
-        st.write(", ".join(matched_teams) if matched_teams else "없음")
-    with l_col2:
-        st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
-        st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
-
-# 세션 상태 초기화 (마지막 입력 시즌, 라운드, 자동변환 설정, 스캔 메모장, Gemini 설정)
-if "saved_season_val" not in st.session_state:
-    init_season = "25-26"
-    if not df_injuries.empty and "시즌" in df_injuries.columns:
-        valid_seasons = [str(x).strip() for x in df_injuries["시즌"].dropna().tolist() if str(x).strip() and str(x).strip() != "nan"]
-        if valid_seasons:
-            init_season = valid_seasons[-1]
-    st.session_state.saved_season_val = init_season
-
-if "league_rounds_map" not in st.session_state:
-    st.session_state.league_rounds_map = {}
-
-if "saved_auto_kr_opt" not in st.session_state:
-    st.session_state.saved_auto_kr_opt = True
-
-if "gemini_api_key_mem" not in st.session_state:
-    st.session_state.gemini_api_key_mem = get_default_gemini_key()
-
-if "gemini_auto_mode" not in st.session_state:
-    st.session_state.gemini_auto_mode = True
-
-if "gemini_model_mem" not in st.session_state:
-    st.session_state.gemini_model_mem = ""
-
-if "gemini_last_ok_model" not in st.session_state:
-    st.session_state.gemini_last_ok_model = ""
-
-if "gemini_last_ok_sec" not in st.session_state:
-    st.session_state.gemini_last_ok_sec = None
-
-if "gemini_ok_models_order" not in st.session_state:
-    st.session_state.gemini_ok_models_order = []
-
-if "gemini_failed_models" not in st.session_state:
-    st.session_state.gemini_failed_models = []
-
-if "gemini_speed_results" not in st.session_state:
-    st.session_state.gemini_speed_results = []
-
-if "scan_memo_missing" not in st.session_state:
-    st.session_state.scan_memo_missing = []
-
-if "scan_memo_returned" not in st.session_state:
-    st.session_state.scan_memo_returned = []
-
-if "scan_memo_matched" not in st.session_state:
-    st.session_state.scan_memo_matched = []
-
-if "active_scan_item_id" not in st.session_state:
-    st.session_state.active_scan_item_id = None
-
-# 1단계: 리그 먼저 선택 + 진행 라운드 입력
-base_competitions = [
-    "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
-    "UCL", "UEL", "UECL",
-    "LaLiga", "SerieA", "Bundesliga", "Ligue1", "컵대회"
-]
-
-sheet_all_competitions = []
-if not df_injuries.empty and league_col_name:
-    sheet_all_competitions += [str(x).strip() for x in df_injuries[league_col_name].dropna().unique() if str(x).strip() and str(x).strip() != "nan"]
-if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
-    sheet_all_competitions += [str(x).strip() for x in df_stats_red[lg_col_name].dropna().unique() if str(x).strip() and str(x).strip() != "nan"]
-
-comp_options = []
-for c in sheet_all_competitions + base_competitions:
-    if c not in comp_options:
-        comp_options.append(c)
-comp_options.append("전체 보기 (통합)")
-comp_options.append("➕ 직접 입력 (새 대회/리그)")
-
-c_lg1, c_lg2, c_lg3, c_lg4 = st.columns([1.1, 1.3, 0.8, 0.9])
-selected_comp_raw = c_lg1.selectbox("1️⃣ 작업할 리그/대회 먼저 선택", comp_options, index=0)
-
-if selected_comp_raw == "➕ 직접 입력 (새 대회/리그)":
-    custom_comp_input = c_lg1.text_input("새 대회/리그명 입력", placeholder="예: K리그1, 포르투갈리그 등", key="custom_comp_top")
-    selected_comp = custom_comp_input.strip() if custom_comp_input.strip() else "기타리그"
-else:
-    selected_comp = selected_comp_raw
-
-auto_title_map = {
-    "PL": "잉글랜드 1부리그(PL) 기록",
-    "EPL": "잉글랜드 1부리그(PL) 기록",
-    "EFL": "잉글랜드 챔피언십(2부) 기록",
-    "챔피언십": "잉글랜드 챔피언십(2부) 기록",
-    "CHAMPIONSHIP": "잉글랜드 챔피언십(2부) 기록",
-    "EREDIVISIE": "네덜란드 에레디비지에 기록",
-    "에레디비지에": "네덜란드 에레디비지에 기록",
-    "ED": "네덜란드 에레디비지에 기록",
-    "UCL": "UEFA 챔피언스리그 기록",
-    "챔스": "UEFA 챔피언스리그 기록",
-    "UEL": "UEFA 유로파리그 기록",
-    "유로파": "UEFA 유로파리그 기록",
-    "UECL": "UEFA 컨퍼런스리그 기록",
-    "LALIGA": "스페인 라리가 기록",
-    "라리가": "스페인 라리가 기록",
-    "SERIEA": "이탈리아 세리에A 기록",
-    "세리에A": "이탈리아 세리에A 기록",
-    "BUNDESLIGA": "독일 분데스리가 기록",
-    "분데스리가": "독일 분데스리가 기록",
-    "LIGUE1": "프랑스 리그1 기록",
-    "리그1": "프랑스 리그1 기록",
-    "컵대회": "자국 컵대회 기록",
-    "전체 보기 (통합)": "시즌 통합 기록"
-}
-default_title_val = auto_title_map.get(selected_comp.upper(), auto_title_map.get(selected_comp, f"{selected_comp} 기록"))
-inj_league_title = c_lg2.text_input("2️⃣ 카드 리포트 기준 표기", value=default_title_val)
-
-# 리그별 직전 라운드(진행 경기 수) 입력 및 기억
-default_round = st.session_state.league_rounds_map.get(selected_comp, 10)
-current_round = c_lg3.number_input(
-    f"3️⃣ [{selected_comp}] 진행 라운드",
-    min_value=1,
-    max_value=60,
-    value=int(default_round),
-    step=1,
-    key=f"round_input_{selected_comp}",
-    help="직전 라운드까지 진행된 경기 수를 입력하면 선수 등급(핵심주전/주전/로테이션/백업)을 자동 계산합니다."
-)
-st.session_state.league_rounds_map[selected_comp] = current_round
-
-c_lg4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-show_all_teams_toggle = c_lg4.checkbox("🌐 전체 팀 표시", value=False)
-
-league_teams_set = set()
-if selected_comp != "전체 보기 (통합)":
-    if not df_injuries.empty and team_col_name and league_col_name:
-        lg_inj = df_injuries[df_injuries[league_col_name].astype(str).str.strip().str.upper() == selected_comp.upper()]
-        league_teams_set.update(lg_inj[team_col_name].dropna().astype(str).str.strip().tolist())
-    if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
-        lg_st = df_stats_red[df_stats_red[lg_col_name].astype(str).str.strip().str.upper() == selected_comp.upper()]
-        for col_cand in ["홈팀", "Home", "원정팀", "Away"]:
-            if col_cand in lg_st.columns:
-                league_teams_set.update(lg_st[col_cand].dropna().astype(str).str.strip().tolist())
-
-league_teams_set = {t for t in league_teams_set if t and t != "nan"}
-team_options = all_team_options if (show_all_teams_toggle or not league_teams_set or selected_comp == "전체 보기 (통합)") else sorted(league_teams_set)
-
-# 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
-st.markdown("#### 🧺 오늘 작성할 경기 / 팀 작업 바구니")
-work_mode = st.radio(
-    "출력 및 작업 방식 선택",
-    ["🤝 매치업(홈 vs 원정) 묶음 모드", "🧺 여러 팀 다중 선택 모드"],
-    horizontal=True,
-    label_visibility="collapsed"
-)
-
-if "matchup_queue" not in st.session_state:
-    st.session_state.matchup_queue = []
-
-active_teams = []
-matchup_list = []
-
-if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
-    m_c1, m_c2, m_c3, m_c4 = st.columns([1.4, 1.4, 0.8, 0.7])
-    pick_home = m_c1.selectbox("🏠 홈팀 선택", team_options, index=0, key="pick_match_home")
-    default_away_idx = 1 if len(team_options) > 1 else 0
-    pick_away = m_c2.selectbox("✈️ 원정팀 선택", team_options, index=default_away_idx, key="pick_match_away")
-
-    m_c3.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-    if m_c3.button("➕ 매치업 추가", type="primary", use_container_width=True):
-        if pick_home == pick_away:
-            st.warning("홈팀과 원정팀이 같습니다.")
-        elif (pick_home, pick_away) in st.session_state.matchup_queue:
-            st.info("이미 추가된 매치업입니다.")
-        else:
-            st.session_state.matchup_queue.append((pick_home, pick_away))
-            st.rerun()
-
-    m_c4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-    if m_c4.button("🗑️ 전체 비우기", use_container_width=True):
-        st.session_state.matchup_queue = []
-        st.rerun()
-
-    if st.session_state.matchup_queue:
-        q_cols = st.columns(min(4, max(1, len(st.session_state.matchup_queue))))
-        for idx_m, (mh, ma) in enumerate(st.session_state.matchup_queue):
-            with q_cols[idx_m % len(q_cols)]:
-                if st.button(f"❌ {mh} vs {ma}", key=f"del_match_{idx_m}", use_container_width=True):
-                    st.session_state.matchup_queue.pop(idx_m)
-                    st.rerun()
-        matchup_list = list(st.session_state.matchup_queue)
-    else:
-        matchup_list = [(pick_home, pick_away)] if pick_home != pick_away else [(pick_home,)]
-
-    for pair in matchup_list:
-        for t in pair:
-            if t not in active_teams:
-                active_teams.append(t)
-else:
-    default_multi = team_options[:2] if len(team_options) >= 2 else team_options
-    selected_multi_teams = st.multiselect(
-        f"오늘 작업할 [{selected_comp}] 팀들을 한 번에 모두 선택하세요",
-        options=team_options,
-        default=default_multi,
-        key=f"multi_teams_{selected_comp}"
-    )
-    active_teams = selected_multi_teams if selected_multi_teams else [team_options[0]]
-
-ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
-REASON_OPTIONS = ["부상", "결장의심", "징계/퇴장", "기타"]
-
-
 def clean_team_name(name_str):
     """팀명 저장 시 앞뒤 공백 및 실수로 들어간 특수기호(별표 등) 자동 제거"""
     cleaned = re.sub(r"[⭐★☆🛡️⚪]", "", str(name_str))
@@ -1029,60 +791,18 @@ def safe_int(val):
         return 0
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def translate_player_name_en_to_kr(en_name):
-    """1순위: 위키백과 공식 한국어 선수명 / 2순위: 구글 번역기 자동 보완"""
-    name = str(en_name).strip()
-    if not name:
-        return ""
-
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; FootballInjuryApp/1.0)"}
-
-    for q_text in [f"{name} footballer", name]:
-        try:
-            params = urllib.parse.urlencode({
-                "action": "query",
-                "generator": "search",
-                "gsrsearch": q_text,
-                "gsrlimit": 3,
-                "prop": "langlinks",
-                "lllang": "ko",
-                "format": "json"
-            })
-            req = urllib.request.Request(f"https://en.wikipedia.org/w/api.php?{params}", headers=headers)
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                pages = data.get("query", {}).get("pages", {})
-                sorted_pages = sorted(pages.values(), key=lambda x: x.get("index", 99))
-                for p in sorted_pages:
-                    ll = p.get("langlinks", [])
-                    if ll and ll[0].get("*"):
-                        ko_title = ll[0]["*"]
-                        ko_clean = re.sub(r"\s*\([^)]*\)$", "", ko_title).strip()
-                        if ko_clean:
-                            return ko_clean
-        except Exception:
-            pass
-
-    try:
-        g_params = urllib.parse.urlencode({
-            "client": "gtx",
-            "sl": "en",
-            "tl": "ko",
-            "dt": "t",
-            "q": name
-        })
-        req = urllib.request.Request(f"https://translate.googleapis.com/translate_a/single?{g_params}", headers=headers)
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            g_data = json.loads(resp.read().decode("utf-8"))
-            if g_data and g_data[0]:
-                translated = "".join([seg[0] for seg in g_data[0] if seg and seg[0]]).strip()
-                if translated:
-                    return translated
-    except Exception:
-        pass
-
-    return ""
+def match_known_team(raw_name, known_teams):
+    """추출된 팀명을 등록된 팀명 목록과 비교(공백/대소문자 무시)"""
+    cleaned = clean_team_name(raw_name)
+    if not cleaned:
+        return "", False
+    if cleaned in known_teams:
+        return cleaned, True
+    compact = re.sub(r"\s+", "", cleaned).lower()
+    for kt in known_teams:
+        if re.sub(r"\s+", "", str(kt)).lower() == compact:
+            return kt, True
+    return cleaned, False
 
 
 def list_supported_gemini_models(api_key):
@@ -1234,6 +954,47 @@ def select_diverse_benchmark_candidates(models, limit=15):
     return picked
 
 
+def build_ordered_gemini_candidates(api_key, available_models=None):
+    """자동/수동 설정과 최근 속도 측정 결과를 반영한 후보 모델 순서 생성"""
+    models_for_call = list(available_models) if available_models else []
+    if not models_for_call and api_key:
+        try:
+            models_for_call = get_cached_gemini_models(api_key, force_refresh=False)
+        except Exception:
+            models_for_call = []
+    if not models_for_call and api_key:
+        try:
+            models_for_call = get_cached_gemini_models(api_key, force_refresh=True)
+        except Exception:
+            models_for_call = []
+
+    if st.session_state.get("gemini_auto_mode", True):
+        failed_set = set(st.session_state.get("gemini_failed_models", []))
+        ordered_candidates = []
+        if st.session_state.get("gemini_model_mem"):
+            ordered_candidates.append(st.session_state.gemini_model_mem)
+        if st.session_state.get("gemini_last_ok_model") and st.session_state.gemini_last_ok_model in models_for_call:
+            ordered_candidates.append(st.session_state.gemini_last_ok_model)
+        for m_ok in st.session_state.get("gemini_ok_models_order", []):
+            if m_ok in models_for_call:
+                ordered_candidates.append(m_ok)
+        diverse_rest = select_diverse_benchmark_candidates(models_for_call, limit=15)
+        for m_cand in diverse_rest + models_for_call:
+            if m_cand not in failed_set:
+                ordered_candidates.append(m_cand)
+        for m_cand in models_for_call:
+            if m_cand in failed_set:
+                ordered_candidates.append(m_cand)
+        return list(dict.fromkeys([m for m in ordered_candidates if str(m).strip()]))
+    else:
+        single = (
+            st.session_state.get("gemini_model_mem")
+            or st.session_state.get("gemini_last_ok_model")
+            or (models_for_call[0] if models_for_call else "")
+        )
+        return [single] if single else []
+
+
 def benchmark_gemini_models(api_key, candidate_models, max_test=15):
     """세대/등급별로 고르게 뽑은 후보 모델들의 응답 속도를 병렬 측정"""
     targets = select_diverse_benchmark_candidates(candidate_models, limit=max_test)
@@ -1307,32 +1068,9 @@ def benchmark_gemini_models(api_key, candidate_models, max_test=15):
     return display_rows, ok_models_ordered, failed_models, fastest
 
 
-def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_json_mime=True):
+def _call_gemini_vision_json_once(image_bytes, mime_type, api_key, model_name, prompt_text, use_json_mime=True):
+    """공용 Gemini 이미지→JSON 단건 호출"""
     b64_img = base64.b64encode(image_bytes).decode("utf-8")
-    prompt = """이 이미지는 축구 사이트(FotMob 등)의 '부상 및 출장 정지 선수' 캡처입니다.
-레이아웃은 왼쪽 열이 홈팀(home), 오른쪽 열이 원정팀(away)입니다.
-이미지의 모든 선수를 빠짐없이 추출해서 마크다운 코드블록 없이 순수 JSON으로만 응답하세요.
-
-규칙:
-1. en_name: 이미지에 적힌 선수 영문 이름 그대로 (악센트·특수문자 유지).
-2. reason: 아이콘과 문구를 기준으로 반드시 아래 4가지 중 하나로만 분류:
-   - 빨간 십자가(+) 아이콘 또는 부상 문구(근육/햄스트링/발목/무릎/타박상/부상 등) -> "부상"
-   - 물음표(?) 아이콘 또는 의심/출전 불투명 문구 -> "결장의심"
-   - 레드카드/옐로카드/출장 정지/징계 문구 -> "징계/퇴장"
-   - 그 외 사유(개인 사유, 대표팀 차출 등) -> "기타"
-3. note: 선수 이름 아래 적힌 상세 사유 및 복귀 예정 시기 전체 (예: "근육 부상 / 1월 2027 초반"). 없으면 "-".
-4. 한쪽 열이 비어 있으면 빈 배열 []로 반환.
-
-응답 JSON 형식:
-{
-  "home": [
-    {"en_name": "Carlos Augusto", "reason": "부상", "note": "근육 부상 / 1월 2027 초반"}
-  ],
-  "away": [
-    {"en_name": "Josip Šutalo", "reason": "부상", "note": "햄스트링 부상 / 1월 2027 초반"}
-  ]
-}"""
-
     gen_cfg = {"temperature": 0.1}
     if use_json_mime:
         gen_cfg["responseMimeType"] = "application/json"
@@ -1341,7 +1079,7 @@ def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_js
         "contents": [
             {
                 "parts": [
-                    {"text": prompt},
+                    {"text": prompt_text},
                     {
                         "inline_data": {
                             "mime_type": mime_type or "image/png",
@@ -1365,7 +1103,7 @@ def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_js
         method="POST"
     )
     t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=18) as resp:
+    with urllib.request.urlopen(req, timeout=20) as resp:
         res_json = json.loads(resp.read().decode("utf-8"))
     elapsed = time.perf_counter() - t0
 
@@ -1381,13 +1119,10 @@ def _call_gemini_fotmob_once(image_bytes, mime_type, api_key, model_name, use_js
     raw_text = re.sub(r"\s*```$", "", raw_text)
 
     parsed = json.loads(raw_text)
-    return {
-        "home": parsed.get("home", []) if isinstance(parsed.get("home"), list) else [],
-        "away": parsed.get("away", []) if isinstance(parsed.get("away"), list) else []
-    }, elapsed
+    return parsed, elapsed
 
 
-def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_models, max_attempts=10):
+def run_gemini_vision_auto(image_bytes, mime_type, api_key, prompt_text, candidate_models, max_attempts=10):
     """후보 모델 순서대로 시도하고 오류(404/429/500/503/지연 등) 시 자동 전환"""
     models_to_try = list(dict.fromkeys([m.strip() for m in candidate_models if str(m).strip()]))[:max_attempts]
     if not models_to_try:
@@ -1397,7 +1132,7 @@ def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_mo
     failed_names = []
     for m_name in models_to_try:
         try:
-            parsed, elapsed = _call_gemini_fotmob_once(image_bytes, mime_type, api_key, m_name, use_json_mime=True)
+            parsed, elapsed = _call_gemini_vision_json_once(image_bytes, mime_type, api_key, m_name, prompt_text, use_json_mime=True)
             return parsed, m_name, elapsed, tried_logs, failed_names
         except urllib.error.HTTPError as he:
             err_body = he.read().decode("utf-8", errors="ignore")
@@ -1405,7 +1140,7 @@ def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_mo
                 raise RuntimeError(f"Gemini API 키 인증/권한 오류 ({he.code}): {err_body[:300]}")
             if he.code == 400 and ("json" in err_body.lower() or "mime" in err_body.lower()):
                 try:
-                    parsed, elapsed = _call_gemini_fotmob_once(image_bytes, mime_type, api_key, m_name, use_json_mime=False)
+                    parsed, elapsed = _call_gemini_vision_json_once(image_bytes, mime_type, api_key, m_name, prompt_text, use_json_mime=False)
                     return parsed, m_name, elapsed, tried_logs, failed_names
                 except urllib.error.HTTPError as he2:
                     tried_logs.append(f"{m_name}(HTTP {he2.code})")
@@ -1428,6 +1163,593 @@ def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_mo
             continue
 
     raise RuntimeError(f"모든 후보 모델 호출 실패: {', '.join(tried_logs)}")
+
+
+def analyze_fotmob_screenshot_auto(image_bytes, mime_type, api_key, candidate_models, max_attempts=10):
+    """풋몹 '부상 및 출장 정지 선수' 캡처 분석"""
+    prompt = """이 이미지는 축구 사이트(FotMob 등)의 '부상 및 출장 정지 선수' 캡처입니다.
+레이아웃은 왼쪽 열이 홈팀(home), 오른쪽 열이 원정팀(away)입니다.
+이미지의 모든 선수를 빠짐없이 추출해서 마크다운 코드블록 없이 순수 JSON으로만 응답하세요.
+
+규칙:
+1. en_name: 이미지에 적힌 선수 영문 이름 그대로 (악센트·특수문자 유지).
+2. reason: 아이콘과 문구를 기준으로 반드시 아래 4가지 중 하나로만 분류:
+   - 빨간 십자가(+) 아이콘 또는 부상 문구(근육/햄스트링/발목/무릎/타박상/부상 등) -> "부상"
+   - 물음표(?) 아이콘 또는 의심/출전 불투명 문구 -> "결장의심"
+   - 레드카드/옐로카드/출장 정지/징계 문구 -> "징계/퇴장"
+   - 그 외 사유(개인 사유, 대표팀 차출 등) -> "기타"
+3. note: 선수 이름 아래 적힌 상세 사유 및 복귀 예정 시기 전체 (예: "근육 부상 / 1월 2027 초반"). 없으면 "-".
+4. 한쪽 열이 비어 있으면 빈 배열 []로 반환.
+
+응답 JSON 형식:
+{
+  "home": [
+    {"en_name": "Carlos Augusto", "reason": "부상", "note": "근육 부상 / 1월 2027 초반"}
+  ],
+  "away": [
+    {"en_name": "Josip Šutalo", "reason": "부상", "note": "햄스트링 부상 / 1월 2027 초반"}
+  ]
+}"""
+    parsed, used_model, elapsed, tried_logs, failed_names = run_gemini_vision_auto(
+        image_bytes, mime_type, api_key, prompt, candidate_models, max_attempts=max_attempts
+    )
+    clean_parsed = {
+        "home": parsed.get("home", []) if isinstance(parsed, dict) and isinstance(parsed.get("home"), list) else [],
+        "away": parsed.get("away", []) if isinstance(parsed, dict) and isinstance(parsed.get("away"), list) else []
+    }
+    return clean_parsed, used_model, elapsed, tried_logs, failed_names
+
+
+def analyze_schedule_screenshot_auto(image_bytes, mime_type, api_key, known_teams, candidate_models, max_attempts=10):
+    """축구 경기 일정(매치업) 캡처에서 홈 vs 원정 경기 목록 추출 및 등록 팀명 자동 매핑"""
+    known_str = ", ".join(known_teams[:250])
+    prompt = f"""이 이미지는 축구 경기 일정(FotMob, 네이버 스포츠, 프로토/베트맨, 플래시스코어 등) 캡처입니다.
+이미지에 표시된 모든 축구 경기를 위에서 아래 순서대로 빠짐없이 추출해서 마크다운 코드블록 없이 순수 JSON으로만 응답하세요.
+
+[앱에 등록된 공식 팀명 목록]
+{known_str}
+
+규칙:
+1. 각 경기의 홈팀(보통 왼쪽 또는 위쪽)과 원정팀(보통 오른쪽 또는 아래쪽)을 정확히 구분하세요.
+2. home, away: 위 [앱에 등록된 공식 팀명 목록]에 해당하는 팀이 있으면 영문/약칭/오타를 반드시 그 목록에 있는 정확한 표기로 통일해 적으세요. (예: Nottm Forest/노팅엄 -> 노팅엄포레스트, Man City -> 맨체스터시티)
+3. 목록에 없는 새 팀이면 한국어 정식 팀명(띄어쓰기 최소화)으로 적으세요.
+4. raw_home, raw_away: 이미지에 적혀 있는 원본 팀명 그대로 적으세요.
+5. 날짜 헤더, 리그명, 배당률, 경기 시간, 방송사 정보 등은 제외하고 실제 경기 대진만 추출하세요.
+
+응답 JSON 형식:
+{{
+  "matches": [
+    {{"home": "노팅엄포레스트", "away": "뉴캐슬", "raw_home": "노팅엄", "raw_away": "뉴캐슬"}}
+  ]
+}}"""
+    parsed, used_model, elapsed, tried_logs, failed_names = run_gemini_vision_auto(
+        image_bytes, mime_type, api_key, prompt, candidate_models, max_attempts=max_attempts
+    )
+    raw_matches = parsed.get("matches", []) if isinstance(parsed, dict) and isinstance(parsed.get("matches"), list) else []
+    cleaned = []
+    for m in raw_matches:
+        if not isinstance(m, dict):
+            continue
+        h_raw = str(m.get("raw_home", m.get("home", ""))).strip()
+        a_raw = str(m.get("raw_away", m.get("away", ""))).strip()
+        h_name, h_ok = match_known_team(m.get("home", h_raw), known_teams)
+        if not h_ok and h_raw:
+            h_alt, h_alt_ok = match_known_team(h_raw, known_teams)
+            if h_alt_ok:
+                h_name, h_ok = h_alt, True
+        a_name, a_ok = match_known_team(m.get("away", a_raw), known_teams)
+        if not a_ok and a_raw:
+            a_alt, a_alt_ok = match_known_team(a_raw, known_teams)
+            if a_alt_ok:
+                a_name, a_ok = a_alt, True
+        if h_name or a_name:
+            cleaned.append({
+                "home": h_name,
+                "away": a_name,
+                "raw_home": h_raw,
+                "raw_away": a_raw,
+                "home_matched": h_ok,
+                "away_matched": a_ok
+            })
+    return cleaned, used_model, elapsed, tried_logs, failed_names
+
+
+team_col_name = get_col_name(df_injuries, ["팀명"], 2)
+league_col_name = get_col_name(df_injuries, ["리그명"], 1)
+en_col_name = get_col_name(df_injuries, ["선수영문명", "영문명"], 3)
+kr_col_name = get_col_name(df_injuries, ["선수한글명", "한글명"], 4)
+
+all_known_teams = set()
+if not df_injuries.empty and team_col_name:
+    all_known_teams.update(df_injuries[team_col_name].dropna().unique())
+if not df_stats_red.empty:
+    for col_cand in ["홈팀", "Home"]:
+        if col_cand in df_stats_red.columns:
+            all_known_teams.update(df_stats_red[col_cand].dropna().unique())
+            break
+    for col_cand in ["원정팀", "Away"]:
+        if col_cand in df_stats_red.columns:
+            all_known_teams.update(df_stats_red[col_cand].dropna().unique())
+            break
+if logo_map:
+    all_known_teams.update(logo_map.keys())
+all_known_teams.update(["웨스트햄", "리버풀", "맨체스터시티", "아스날", "첼시", "토트넘", "맨체스터유나이티드", "뉴캐슬", "아스톤빌라", "브라이튼"])
+all_team_options = sorted([str(t).strip() for t in all_known_teams if str(t).strip() and str(t).strip() != "nan"])
+
+matched_teams = [t for t in all_team_options if find_team_logo_id(t, logo_map)]
+unmatched_teams = [t for t in all_team_options if not find_team_logo_id(t, logo_map)]
+
+with st.expander(f"🛡️ 구단 로고 파일 적용 현황 확인 (드라이브 총 {len(logo_map)}개 / 매칭 {len(matched_teams)}개, 미등록 {len(unmatched_teams)}개)", expanded=False):
+    st.caption("새 팀이 생기면 구글 드라이브 로고 폴더에 `한글팀명.png` (또는 `.jpg`) 파일을 넣은 뒤 왼쪽 사이드바의 [🔄 새 로고 파일 새로고침]을 누르세요.")
+    l_col1, l_col2 = st.columns(2)
+    with l_col1:
+        st.markdown(f"**✅ 로고 적용 완료 팀 ({len(matched_teams)}개)**")
+        st.write(", ".join(matched_teams) if matched_teams else "없음")
+    with l_col2:
+        st.markdown(f"**⚠️ 로고 미등록 팀 ({len(unmatched_teams)}개)**")
+        st.write(", ".join(unmatched_teams) if unmatched_teams else "모든 팀에 로고가 적용되어 있습니다! 🎉")
+
+# 세션 상태 초기화 (마지막 입력 시즌, 라운드, 자동변환 설정, 스캔 메모장, 일정 스캔, Gemini 설정)
+if "saved_season_val" not in st.session_state:
+    init_season = "25-26"
+    if not df_injuries.empty and "시즌" in df_injuries.columns:
+        valid_seasons = [str(x).strip() for x in df_injuries["시즌"].dropna().tolist() if str(x).strip() and str(x).strip() != "nan"]
+        if valid_seasons:
+            init_season = valid_seasons[-1]
+    st.session_state.saved_season_val = init_season
+
+if "league_rounds_map" not in st.session_state:
+    st.session_state.league_rounds_map = {}
+
+if "saved_auto_kr_opt" not in st.session_state:
+    st.session_state.saved_auto_kr_opt = True
+
+if "gemini_api_key_mem" not in st.session_state:
+    st.session_state.gemini_api_key_mem = get_default_gemini_key()
+
+if "gemini_auto_mode" not in st.session_state:
+    st.session_state.gemini_auto_mode = True
+
+if "gemini_model_mem" not in st.session_state:
+    st.session_state.gemini_model_mem = ""
+
+if "gemini_last_ok_model" not in st.session_state:
+    st.session_state.gemini_last_ok_model = ""
+
+if "gemini_last_ok_sec" not in st.session_state:
+    st.session_state.gemini_last_ok_sec = None
+
+if "gemini_ok_models_order" not in st.session_state:
+    st.session_state.gemini_ok_models_order = []
+
+if "gemini_failed_models" not in st.session_state:
+    st.session_state.gemini_failed_models = []
+
+if "gemini_speed_results" not in st.session_state:
+    st.session_state.gemini_speed_results = []
+
+if "scan_memo_missing" not in st.session_state:
+    st.session_state.scan_memo_missing = []
+
+if "scan_memo_returned" not in st.session_state:
+    st.session_state.scan_memo_returned = []
+
+if "scan_memo_matched" not in st.session_state:
+    st.session_state.scan_memo_matched = []
+
+if "active_scan_item_id" not in st.session_state:
+    st.session_state.active_scan_item_id = None
+
+if "scanned_schedule_draft" not in st.session_state:
+    st.session_state.scanned_schedule_draft = []
+
+if "schedule_scan_nonce" not in st.session_state:
+    st.session_state.schedule_scan_nonce = 0
+
+if "schedule_scan_meta" not in st.session_state:
+    st.session_state.schedule_scan_meta = ""
+
+# 1단계: 리그 먼저 선택 + 진행 라운드 입력
+base_competitions = [
+    "PL", "EFL", "챔피언십", "Eredivisie", "에레디비지에",
+    "UCL", "UEL", "UECL",
+    "LaLiga", "SerieA", "Bundesliga", "Ligue1", "컵대회"
+]
+
+sheet_all_competitions = []
+if not df_injuries.empty and league_col_name:
+    sheet_all_competitions += [str(x).strip() for x in df_injuries[league_col_name].dropna().unique() if str(x).strip() and str(x).strip() != "nan"]
+if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
+    sheet_all_competitions += [str(x).strip() for x in df_stats_red[lg_col_name].dropna().unique() if str(x).strip() and str(x).strip() != "nan"]
+
+comp_options = []
+for c in sheet_all_competitions + base_competitions:
+    if c not in comp_options:
+        comp_options.append(c)
+comp_options.append("전체 보기 (통합)")
+comp_options.append("➕ 직접 입력 (새 대회/리그)")
+
+c_lg1, c_lg2, c_lg3, c_lg4 = st.columns([1.1, 1.3, 0.8, 0.9])
+selected_comp_raw = c_lg1.selectbox("1️⃣ 작업할 리그/대회 먼저 선택", comp_options, index=0)
+
+if selected_comp_raw == "➕ 직접 입력 (새 대회/리그)":
+    custom_comp_input = c_lg1.text_input("새 대회/리그명 입력", placeholder="예: K리그1, 포르투갈리그 등", key="custom_comp_top")
+    selected_comp = custom_comp_input.strip() if custom_comp_input.strip() else "기타리그"
+else:
+    selected_comp = selected_comp_raw
+
+auto_title_map = {
+    "PL": "잉글랜드 1부리그(PL) 기록",
+    "EPL": "잉글랜드 1부리그(PL) 기록",
+    "EFL": "잉글랜드 챔피언십(2부) 기록",
+    "챔피언십": "잉글랜드 챔피언십(2부) 기록",
+    "CHAMPIONSHIP": "잉글랜드 챔피언십(2부) 기록",
+    "EREDIVISIE": "네덜란드 에레디비지에 기록",
+    "에레디비지에": "네덜란드 에레디비지에 기록",
+    "ED": "네덜란드 에레디비지에 기록",
+    "UCL": "UEFA 챔피언스리그 기록",
+    "챔스": "UEFA 챔피언스리그 기록",
+    "UEL": "UEFA 유로파리그 기록",
+    "유로파": "UEFA 유로파리그 기록",
+    "UECL": "UEFA 컨퍼런스리그 기록",
+    "LALIGA": "스페인 라리가 기록",
+    "라리가": "스페인 라리가 기록",
+    "SERIEA": "이탈리아 세리에A 기록",
+    "세리에A": "이탈리아 세리에A 기록",
+    "BUNDESLIGA": "독일 분데스리가 기록",
+    "분데스리가": "독일 분데스리가 기록",
+    "LIGUE1": "프랑스 리그1 기록",
+    "리그1": "프랑스 리그1 기록",
+    "컵대회": "자국 컵대회 기록",
+    "전체 보기 (통합)": "시즌 통합 기록"
+}
+default_title_val = auto_title_map.get(selected_comp.upper(), auto_title_map.get(selected_comp, f"{selected_comp} 기록"))
+inj_league_title = c_lg2.text_input("2️⃣ 카드 리포트 기준 표기", value=default_title_val)
+
+# 리그별 직전 라운드(진행 경기 수) 입력 및 기억
+default_round = st.session_state.league_rounds_map.get(selected_comp, 10)
+current_round = c_lg3.number_input(
+    f"3️⃣ [{selected_comp}] 진행 라운드",
+    min_value=1,
+    max_value=60,
+    value=int(default_round),
+    step=1,
+    key=f"round_input_{selected_comp}",
+    help="직전 라운드까지 진행된 경기 수를 입력하면 선수 등급(핵심주전/주전/로테이션/백업)을 자동 계산합니다."
+)
+st.session_state.league_rounds_map[selected_comp] = current_round
+
+c_lg4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+show_all_teams_toggle = c_lg4.checkbox("🌐 전체 팀 표시", value=False)
+
+league_teams_set = set()
+if selected_comp != "전체 보기 (통합)":
+    if not df_injuries.empty and team_col_name and league_col_name:
+        lg_inj = df_injuries[df_injuries[league_col_name].astype(str).str.strip().str.upper() == selected_comp.upper()]
+        league_teams_set.update(lg_inj[team_col_name].dropna().astype(str).str.strip().tolist())
+    if not df_stats_red.empty and lg_col_name in df_stats_red.columns:
+        lg_st = df_stats_red[df_stats_red[lg_col_name].astype(str).str.strip().str.upper() == selected_comp.upper()]
+        for col_cand in ["홈팀", "Home", "원정팀", "Away"]:
+            if col_cand in lg_st.columns:
+                league_teams_set.update(lg_st[col_cand].dropna().astype(str).str.strip().tolist())
+
+league_teams_set = {t for t in league_teams_set if t and t != "nan"}
+team_options = all_team_options if (show_all_teams_toggle or not league_teams_set or selected_comp == "전체 보기 (통합)") else sorted(league_teams_set)
+
+# 2단계: 작업 바구니 (매치업 묶음 vs 여러 팀 다중 선택)
+st.markdown("#### 🧺 오늘 작성할 경기 / 팀 작업 바구니")
+work_mode = st.radio(
+    "출력 및 작업 방식 선택",
+    ["🤝 매치업(홈 vs 원정) 묶음 모드", "🧺 여러 팀 다중 선택 모드"],
+    horizontal=True,
+    label_visibility="collapsed"
+)
+
+if "matchup_queue" not in st.session_state:
+    st.session_state.matchup_queue = []
+
+active_teams = []
+matchup_list = []
+
+if work_mode == "🤝 매치업(홈 vs 원정) 묶음 모드":
+    # 기존 수동 입력 기능 유지
+    m_c1, m_c2, m_c3, m_c4 = st.columns([1.4, 1.4, 0.8, 0.7])
+    pick_home = m_c1.selectbox("🏠 홈팀 선택", team_options, index=0, key="pick_match_home")
+    default_away_idx = 1 if len(team_options) > 1 else 0
+    pick_away = m_c2.selectbox("✈️ 원정팀 선택", team_options, index=default_away_idx, key="pick_match_away")
+
+    m_c3.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+    if m_c3.button("➕ 매치업 추가", type="primary", use_container_width=True):
+        if pick_home == pick_away:
+            st.warning("홈팀과 원정팀이 같습니다.")
+        elif (pick_home, pick_away) in st.session_state.matchup_queue:
+            st.info("이미 추가된 매치업입니다.")
+        else:
+            st.session_state.matchup_queue.append((pick_home, pick_away))
+            st.rerun()
+
+    m_c4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+    if m_c4.button("🗑️ 전체 비우기", use_container_width=True):
+        st.session_state.matchup_queue = []
+        st.rerun()
+
+    # 신규: 경기 일정 사진으로 한 번에 추가 (자동 스캔 & 검수/오타 수정)
+    sched_draft_cnt = len(st.session_state.scanned_schedule_draft)
+    sched_exp_title = (
+        f"📸 경기 일정 사진으로 한 번에 추가 (검수 대기 {sched_draft_cnt}경기)"
+        if sched_draft_cnt > 0
+        else "📸 경기 일정 사진으로 한 번에 추가 (자동 스캔 · 오타 수정)"
+    )
+    with st.expander(sched_exp_title, expanded=(sched_draft_cnt > 0)):
+        st.caption("풋몹 · 네이버 스포츠 · 프로토 등의 경기 일정 캡처를 올리면 등록된 팀명으로 자동 매칭합니다. 검수 후 오타를 수정해 바구니에 한 번에 담을 수 있습니다.")
+        su_c1, su_c2 = st.columns([2.2, 1.0])
+        sched_img = su_c1.file_uploader(
+            "경기 일정 캡처 업로드 (PNG / JPG / WEBP)",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="schedule_scan_uploader",
+            label_visibility="collapsed"
+        )
+        if su_c2.button("🔍 경기 일정 스캔하기", type="primary", key="btn_scan_schedule", use_container_width=True):
+            if not st.session_state.gemini_api_key_mem:
+                st.warning("Gemini API 키가 없습니다. 좌측 [📸 사진스캔] 탭 설정 또는 Secrets에 GEMINI_API_KEY를 등록해 주세요.")
+            elif sched_img is None:
+                st.warning("먼저 경기 일정 캡처 이미지를 올려주세요.")
+            else:
+                with st.spinner("경기 일정 이미지에서 대진을 추출하고 팀명을 매칭 중..."):
+                    try:
+                        # 현재 선택 리그 팀을 앞에 두고 전체 등록 팀 목록 전달
+                        prioritized_teams = list(team_options) + [t for t in all_team_options if t not in team_options]
+                        ordered_cands = build_ordered_gemini_candidates(st.session_state.gemini_api_key_mem)
+                        matches_found, used_m, elap_s, tried_l, new_f = analyze_schedule_screenshot_auto(
+                            sched_img.getvalue(),
+                            sched_img.type or "image/png",
+                            st.session_state.gemini_api_key_mem,
+                            prioritized_teams,
+                            ordered_cands,
+                            max_attempts=10 if st.session_state.gemini_auto_mode else 1
+                        )
+                        st.session_state.gemini_last_ok_model = used_m
+                        st.session_state.gemini_last_ok_sec = round(elap_s, 2)
+                        if new_f:
+                            cur_f = list(st.session_state.get("gemini_failed_models", []))
+                            for nf in new_f:
+                                if nf not in cur_f:
+                                    cur_f.append(nf)
+                            st.session_state.gemini_failed_models = cur_f
+
+                        st.session_state.schedule_scan_nonce += 1
+                        nonce = st.session_state.schedule_scan_nonce
+                        draft_items = []
+                        for idx_s, m_item in enumerate(matches_found):
+                            m_item["uid"] = f"sch_{nonce}_{idx_s}"
+                            draft_items.append(m_item)
+                        st.session_state.scanned_schedule_draft = draft_items
+                        st.session_state.schedule_scan_meta = f"{len(draft_items)}경기 추출 완료 · 사용 모델: `{used_m}` ({elap_s:.2f}초)"
+                        if not draft_items:
+                            st.warning("이미지에서 경기 일정을 찾지 못했습니다. 경기 목록이 선명하게 보이도록 다시 캡처해 보세요.")
+                        else:
+                            st.rerun()
+                    except Exception as se:
+                        st.error(f"경기 일정 스캔 실패: {se}")
+
+        if sched_img is not None and not st.session_state.scanned_schedule_draft:
+            st.image(sched_img, width=420)
+
+        if st.session_state.scanned_schedule_draft:
+            if st.session_state.schedule_scan_meta:
+                st.caption(f"ℹ️ {st.session_state.schedule_scan_meta}")
+
+            prioritized_dropdown = list(team_options) + [t for t in all_team_options if t not in team_options] + ["✏️ 직접 입력"]
+            resolved_rows = []
+            swap_target_uid = None
+            delete_target_uid = None
+
+            hdr_cols = st.columns([0.4, 1.5, 0.35, 1.5, 1.15, 0.35])
+            hdr_cols[0].caption("상태")
+            hdr_cols[1].caption("🏠 홈팀 (수정 가능)")
+            hdr_cols[2].caption("교체")
+            hdr_cols[3].caption("✈️ 원정팀 (수정 가능)")
+            hdr_cols[4].caption("캡처 원본")
+            hdr_cols[5].caption("삭제")
+
+            for row_idx, item in enumerate(st.session_state.scanned_schedule_draft):
+                uid = item["uid"]
+                r_c0, r_c1, r_c2, r_c3, r_c4, r_c5 = st.columns([0.4, 1.5, 0.35, 1.5, 1.15, 0.35])
+
+                h_def_idx = prioritized_dropdown.index(item["home"]) if item["home"] in prioritized_dropdown else prioritized_dropdown.index("✏️ 직접 입력")
+                a_def_idx = prioritized_dropdown.index(item["away"]) if item["away"] in prioritized_dropdown else prioritized_dropdown.index("✏️ 직접 입력")
+
+                with r_c1:
+                    h_sel = st.selectbox(
+                        f"홈팀 {row_idx + 1}",
+                        prioritized_dropdown,
+                        index=h_def_idx,
+                        key=f"sch_hsel_{uid}",
+                        label_visibility="collapsed"
+                    )
+                    if h_sel == "✏️ 직접 입력":
+                        h_custom = st.text_input(
+                            f"홈팀 직접입력 {row_idx + 1}",
+                            value=item["home"],
+                            key=f"sch_htxt_{uid}",
+                            placeholder="홈팀명 오타 수정/입력",
+                            label_visibility="collapsed"
+                        )
+                        final_h = clean_team_name(h_custom)
+                    else:
+                        final_h = h_sel
+
+                with r_c3:
+                    a_sel = st.selectbox(
+                        f"원정팀 {row_idx + 1}",
+                        prioritized_dropdown,
+                        index=a_def_idx,
+                        key=f"sch_asel_{uid}",
+                        label_visibility="collapsed"
+                    )
+                    if a_sel == "✏️ 직접 입력":
+                        a_custom = st.text_input(
+                            f"원정팀 직접입력 {row_idx + 1}",
+                            value=item["away"],
+                            key=f"sch_atxt_{uid}",
+                            placeholder="원정팀명 오타 수정/입력",
+                            label_visibility="collapsed"
+                        )
+                        final_a = clean_team_name(a_custom)
+                    else:
+                        final_a = a_sel
+
+                both_ok = bool(final_h and final_a and final_h != final_a and final_h in all_team_options and final_a in all_team_options)
+                r_c0.markdown(
+                    "<div style='padding-top:6px; font-size:15px;'>" + ("✅" if both_ok else "⚠️") + "</div>",
+                    unsafe_allow_html=True
+                )
+
+                if r_c2.button("⇄", key=f"sch_swap_{uid}", help="홈/원정 맞바꾸기", use_container_width=True):
+                    swap_target_uid = (uid, final_h, final_a)
+
+                raw_disp = f"{item.get('raw_home', '')} vs {item.get('raw_away', '')}"
+                r_c4.markdown(
+                    f"<div style='font-size:11px; color:#94a3b8; padding-top:8px; line-height:1.3;'>{raw_disp}</div>",
+                    unsafe_allow_html=True
+                )
+
+                if r_c5.button("✖", key=f"sch_del_{uid}", help="이 경기 제외", use_container_width=True):
+                    delete_target_uid = uid
+
+                resolved_rows.append((uid, final_h, final_a))
+
+            if swap_target_uid is not None:
+                t_uid, cur_h, cur_a = swap_target_uid
+                for it in st.session_state.scanned_schedule_draft:
+                    if it["uid"] == t_uid:
+                        it["home"], it["away"] = cur_a, cur_h
+                        it["raw_home"], it["raw_away"] = it.get("raw_away", ""), it.get("raw_home", "")
+                        break
+                for pk in [f"sch_hsel_{t_uid}", f"sch_asel_{t_uid}", f"sch_htxt_{t_uid}", f"sch_atxt_{t_uid}"]:
+                    st.session_state.pop(pk, None)
+                st.rerun()
+
+            if delete_target_uid is not None:
+                st.session_state.scanned_schedule_draft = [
+                    it for it in st.session_state.scanned_schedule_draft if it["uid"] != delete_target_uid
+                ]
+                for pk in [f"sch_hsel_{delete_target_uid}", f"sch_asel_{delete_target_uid}", f"sch_htxt_{delete_target_uid}", f"sch_atxt_{delete_target_uid}"]:
+                    st.session_state.pop(pk, None)
+                st.rerun()
+
+            st.caption("⚠️ 표시는 시트에 없는 신규 팀명이거나 홈/원정이 같은 경우입니다. 직접 수정하거나 드롭다운에서 골라주세요.")
+
+            act_c1, act_c2, act_c3 = st.columns([1.2, 1.5, 0.8])
+            replace_existing_q = act_c1.checkbox("기존 바구니 비우고 새로 담기", value=False, key="sch_replace_q_chk")
+            if act_c2.button(f"✅ 바구니에 {len(resolved_rows)}경기 한 번에 담기", type="primary", key="btn_apply_sched_draft", use_container_width=True):
+                if replace_existing_q:
+                    st.session_state.matchup_queue = []
+                added_cnt = 0
+                skipped_invalid = 0
+                for _, fh, fa in resolved_rows:
+                    if not fh or not fa or fh == fa:
+                        skipped_invalid += 1
+                        continue
+                    if (fh, fa) not in st.session_state.matchup_queue:
+                        st.session_state.matchup_queue.append((fh, fa))
+                        added_cnt += 1
+                st.session_state.scanned_schedule_draft = []
+                st.session_state.schedule_scan_meta = ""
+                if skipped_invalid > 0:
+                    st.warning(f"{added_cnt}경기 추가 완료 (팀명 미입력 또는 동일 팀 {skipped_invalid}경기 제외)")
+                else:
+                    st.success(f"🎉 {added_cnt}경기가 작업 바구니에 추가되었습니다!")
+                st.rerun()
+
+            if act_c3.button("🗑️ 검수 비우기", key="btn_clear_sched_draft", use_container_width=True):
+                st.session_state.scanned_schedule_draft = []
+                st.session_state.schedule_scan_meta = ""
+                st.rerun()
+
+    if st.session_state.matchup_queue:
+        q_cols = st.columns(min(4, max(1, len(st.session_state.matchup_queue))))
+        for idx_m, (mh, ma) in enumerate(st.session_state.matchup_queue):
+            with q_cols[idx_m % len(q_cols)]:
+                if st.button(f"❌ {mh} vs {ma}", key=f"del_match_{idx_m}", use_container_width=True):
+                    st.session_state.matchup_queue.pop(idx_m)
+                    st.rerun()
+        matchup_list = list(st.session_state.matchup_queue)
+    else:
+        matchup_list = [(pick_home, pick_away)] if pick_home != pick_away else [(pick_home,)]
+
+    for pair in matchup_list:
+        for t in pair:
+            if t not in active_teams:
+                active_teams.append(t)
+else:
+    default_multi = team_options[:2] if len(team_options) >= 2 else team_options
+    selected_multi_teams = st.multiselect(
+        f"오늘 작업할 [{selected_comp}] 팀들을 한 번에 모두 선택하세요",
+        options=team_options,
+        default=default_multi,
+        key=f"multi_teams_{selected_comp}"
+    )
+    active_teams = selected_multi_teams if selected_multi_teams else [team_options[0]]
+
+ROLE_OPTIONS = ["주전", "핵심 주전", "로테이션", "백업", "유망주", "기타"]
+REASON_OPTIONS = ["부상", "결장의심", "징계/퇴장", "기타"]
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def translate_player_name_en_to_kr(en_name):
+    """1순위: 위키백과 공식 한국어 선수명 / 2순위: 구글 번역기 자동 보완"""
+    name = str(en_name).strip()
+    if not name:
+        return ""
+
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; FootballInjuryApp/1.0)"}
+
+    for q_text in [f"{name} footballer", name]:
+        try:
+            params = urllib.parse.urlencode({
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": q_text,
+                "gsrlimit": 3,
+                "prop": "langlinks",
+                "lllang": "ko",
+                "format": "json"
+            })
+            req = urllib.request.Request(f"https://en.wikipedia.org/w/api.php?{params}", headers=headers)
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                pages = data.get("query", {}).get("pages", {})
+                sorted_pages = sorted(pages.values(), key=lambda x: x.get("index", 99))
+                for p in sorted_pages:
+                    ll = p.get("langlinks", [])
+                    if ll and ll[0].get("*"):
+                        ko_title = ll[0]["*"]
+                        ko_clean = re.sub(r"\s*\([^)]*\)$", "", ko_title).strip()
+                        if ko_clean:
+                            return ko_clean
+        except Exception:
+            pass
+
+    try:
+        g_params = urllib.parse.urlencode({
+            "client": "gtx",
+            "sl": "en",
+            "tl": "ko",
+            "dt": "t",
+            "q": name
+        })
+        req = urllib.request.Request(f"https://translate.googleapis.com/translate_a/single?{g_params}", headers=headers)
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            g_data = json.loads(resp.read().decode("utf-8"))
+            if g_data and g_data[0]:
+                translated = "".join([seg[0] for seg in g_data[0] if seg and seg[0]]).strip()
+                if translated:
+                    return translated
+    except Exception:
+        pass
+
+    return ""
 
 
 def compare_scan_with_sheet(scan_side_players, team_name, side_label, comp_name):
@@ -2070,7 +2392,6 @@ def render_crud_panel(target_team):
             except Exception as me:
                 model_fetch_err = str(me)
 
-        # 현재 자동 선택 상태 & 원클릭 속도 체크 바
         ms_c1, ms_c2 = st.columns([2.1, 1.1])
         if st.session_state.gemini_last_ok_model:
             sec_txt = f" ({st.session_state.gemini_last_ok_sec:.2f}초)" if st.session_state.gemini_last_ok_sec is not None else ""
@@ -2208,35 +2529,10 @@ def render_crud_panel(target_team):
             else:
                 with st.spinner("지원 모델로 사진 분석 및 시트 대조 중..."):
                     try:
-                        models_for_call = available_models
-                        if not models_for_call:
-                            try:
-                                models_for_call = get_cached_gemini_models(st.session_state.gemini_api_key_mem, force_refresh=True)
-                            except Exception:
-                                models_for_call = []
-
-                        if st.session_state.gemini_auto_mode:
-                            failed_set = set(st.session_state.get("gemini_failed_models", []))
-                            ordered_candidates = []
-                            if st.session_state.gemini_model_mem:
-                                ordered_candidates.append(st.session_state.gemini_model_mem)
-                            if st.session_state.gemini_last_ok_model and st.session_state.gemini_last_ok_model in models_for_call:
-                                ordered_candidates.append(st.session_state.gemini_last_ok_model)
-                            for m_ok in st.session_state.get("gemini_ok_models_order", []):
-                                if m_ok in models_for_call:
-                                    ordered_candidates.append(m_ok)
-                            # 아직 실패 기록 없는 전 세대 대표 모델 우선 추가
-                            diverse_rest = select_diverse_benchmark_candidates(models_for_call, limit=15)
-                            for m_cand in diverse_rest + models_for_call:
-                                if m_cand not in failed_set:
-                                    ordered_candidates.append(m_cand)
-                            # 실패 기록 모델은 최후순위로 배치
-                            for m_cand in models_for_call:
-                                if m_cand in failed_set:
-                                    ordered_candidates.append(m_cand)
-                        else:
-                            single = st.session_state.gemini_model_mem or st.session_state.gemini_last_ok_model or (models_for_call[0] if models_for_call else "")
-                            ordered_candidates = [single] if single else []
+                        ordered_candidates = build_ordered_gemini_candidates(
+                            st.session_state.gemini_api_key_mem,
+                            available_models=available_models
+                        )
 
                         parsed, used_model, elapsed_sec, tried_logs, new_failed = analyze_fotmob_screenshot_auto(
                             uploaded_img.getvalue(),
